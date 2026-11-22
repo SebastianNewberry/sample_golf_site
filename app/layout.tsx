@@ -30,6 +30,8 @@ const playfair = Playfair_Display({
   adjustFontFallback: true,
 });
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Toski Golf Academy - Premier Golf Instruction in Troy, Michigan",
   description:
