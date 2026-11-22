@@ -16,6 +16,7 @@ import {
   programCardImageContainer,
   programCardImageFrameTall,
   programPageContent,
+  programPageReveal,
 } from "@/app/components/program-page-layout";
 import { useRouter } from "next/navigation";
 import { useCart } from "@/app/components/cart/CartContext";
@@ -39,24 +40,26 @@ import { useProgramSidebarNav } from "@/lib/use-program-sidebar-nav";
 import { SessionSchedulePanel } from "@/app/components/SessionSchedulePanel";
 import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
-import { getPurchaseBlockReason } from "@/lib/purchase-availability";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+  countBookablePrivateSessions,
+  getPurchaseBlockReason,
+  NO_SESSIONS_AVAILABLE,
+  NOT_ENOUGH_TIMES_AVAILABLE,
+  PROGRAM_NO_LONGER_AVAILABLE,
+} from "@/lib/purchase-availability";
 
 interface AdultPrivateGolfInstructionClientProps {
   program: any;
   initialAvailableSlots: any[]; // TimeSlot[]
   slotsLoading?: boolean;
+  reveal?: boolean;
 }
 
 export function AdultPrivateGolfInstructionClient({
   program,
   initialAvailableSlots,
   slotsLoading = false,
+  reveal = false,
 }: AdultPrivateGolfInstructionClientProps) {
   useWarmProgramCatalog();
   const router = useRouter();
@@ -346,12 +349,58 @@ export function AdultPrivateGolfInstructionClient({
     }
   };
 
-  const purchaseBlockReason = getPurchaseBlockReason({
-    isProgramActive,
-    noSessions: noOpenTimes,
-    needsSelection: selectedSlots.length < maxSlots || !selectedDuration,
-    selectionLabel: "Please select a package above first",
-  });
+  const getPackageBlockReason = (pkg: {
+    durationMinutes?: number | string;
+    sessionCount?: number | string;
+  }) => {
+    if (!isProgramActive) return PROGRAM_NO_LONGER_AVAILABLE;
+    if (noOpenTimes) return NO_SESSIONS_AVAILABLE;
+    if (!slotsLoading) {
+      const durationMin = Number(pkg.durationMinutes) || 60;
+      const needed = Number(pkg.sessionCount) || 1;
+      const bookable = countBookablePrivateSessions(
+        availableSlots,
+        durationMin,
+        cartSlots,
+      );
+      if (bookable < needed) return NOT_ENOUGH_TIMES_AVAILABLE;
+    }
+    return null;
+  };
+
+  const selectedBookableCount = useMemo(() => {
+    if (slotsLoading) return maxSlots;
+    return countBookablePrivateSessions(
+      availableSlots,
+      selectedDurationMinutes,
+      cartSlots,
+    );
+  }, [slotsLoading, maxSlots, availableSlots, selectedDurationMinutes, cartSlots]);
+
+  const hasEnoughTimesForSelected =
+    !selectedDuration || slotsLoading || selectedBookableCount >= maxSlots;
+
+  const calendarBlockReason = !isProgramActive
+    ? PROGRAM_NO_LONGER_AVAILABLE
+    : noOpenTimes
+      ? NO_SESSIONS_AVAILABLE
+      : !selectedDuration
+        ? "Please select a package above first"
+        : !hasEnoughTimesForSelected
+          ? NOT_ENOUGH_TIMES_AVAILABLE
+          : null;
+
+  const purchaseBlockReason =
+    selectedDuration && !noOpenTimes && !hasEnoughTimesForSelected
+      ? NOT_ENOUGH_TIMES_AVAILABLE
+      : getPurchaseBlockReason({
+          isProgramActive,
+          noSessions: noOpenTimes,
+          needsSelection: selectedSlots.length < maxSlots || !selectedDuration,
+          selectionLabel: selectedDuration
+            ? "Please select your dates & times first"
+            : "Please select a package above first",
+        });
   const addToCartStatus: CartButtonStatus = isAddingToCart
     ? "adding"
     : showSuccess
@@ -376,7 +425,7 @@ export function AdultPrivateGolfInstructionClient({
       />
 
       {/* Main Content Grid - Centered */}
-      <div className={programPageContent}>
+      <div className={reveal ? programPageReveal : programPageContent}>
         <div className="grid lg:grid-cols-13 gap-6">
           {/* Left Sidebar - Program Links + Calendar */}
           <div className="lg:col-span-3 space-y-2">
@@ -434,14 +483,16 @@ export function AdultPrivateGolfInstructionClient({
                 {/* Image */}
                 <div className={programCardImageContainer}>
                   <div className={programCardImageFrameTall}>
-                    <Image
-                      src={program.imageUrl || defaultImage}
-                      alt={program.name}
-                      width={800}
-                      height={500}
-                      className={programCardImageClass}
-                      priority
-                    />
+                    <div data-program-reveal className="h-full w-full">
+                      <Image
+                        src={program.imageUrl || defaultImage}
+                        alt={program.name}
+                        width={800}
+                        height={500}
+                        className={programCardImageClass}
+                        priority
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -453,7 +504,7 @@ export function AdultPrivateGolfInstructionClient({
                     className="text-lg font-bold text-gray-900 mb-2"
                   />
 
-                  <div className="space-y-4 mb-8">
+                  <div data-program-reveal className="space-y-4 mb-8">
                     <p className="text-sm text-gray-600 leading-relaxed">
                       Our private golf lesson offers individual instruction with
                       <strong> Paul Toski, PGA Professional</strong>. We
@@ -477,21 +528,21 @@ export function AdultPrivateGolfInstructionClient({
 
                     {pricingOptions.filter((p: any) => !p.isOnCourse).length >
                       0 && (
-                      <div className="mb-8">
+                      <div data-program-reveal className="mb-8">
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                           {pricingOptions
                             .filter((p: any) => !p.isOnCourse)
                             .map((pkg: any) => {
-                              const isUnavailable =
-                                !isProgramActive || noOpenTimes;
+                              const packageBlockReason =
+                                getPackageBlockReason(pkg);
+                              const isUnavailable = Boolean(packageBlockReason);
                               const content = (
                                 <div
-                                  key={pkg.id}
                                   onClick={() => {
                                     if (!isUnavailable) handlePriceSelect(pkg);
                                   }}
                                   className={`p-2 rounded-xl border-2 transition-all flex flex-col items-center justify-center text-center gap-1 min-h-[8rem]
-                                    ${isUnavailable ? "opacity-50 cursor-not-allowed bg-gray-50 border-gray-200" : "cursor-pointer"}
+                                    ${isUnavailable ? "opacity-50 pointer-events-none bg-gray-50 border-gray-200" : "cursor-pointer"}
                                     ${
                                       !isUnavailable &&
                                       selectedPackageId === pkg.id
@@ -517,29 +568,14 @@ export function AdultPrivateGolfInstructionClient({
                                 </div>
                               );
 
-                              if (isUnavailable) {
-                                return (
-                                  <TooltipProvider
-                                    key={pkg.id}
-                                    delayDuration={0}
-                                  >
-                                    <Tooltip disableHoverableContent>
-                                      <TooltipTrigger asChild>
-                                        {content}
-                                      </TooltipTrigger>
-                                      <TooltipContent side="bottom">
-                                        <p>
-                                          {!isProgramActive
-                                            ? "Program no longer available"
-                                            : "No sessions currently available"}
-                                        </p>
-                                      </TooltipContent>
-                                    </Tooltip>
-                                  </TooltipProvider>
-                                );
-                              }
-
-                              return content;
+                              return (
+                                <DisabledActionTooltip
+                                  key={pkg.id}
+                                  reason={packageBlockReason}
+                                >
+                                  {content}
+                                </DisabledActionTooltip>
+                              );
                             })}
                         </div>
                       </div>
@@ -547,7 +583,10 @@ export function AdultPrivateGolfInstructionClient({
 
                     {pricingOptions.filter((p: any) => p.isOnCourse).length >
                       0 && (
-                      <div className="bg-gray-50/80 rounded-2xl p-6 lg:p-8 border border-gray-100 mt-8 mb-4">
+                      <div
+                        data-program-reveal
+                        className="bg-gray-50/80 rounded-2xl p-6 lg:p-8 border border-gray-100 mt-8 mb-4"
+                      >
                         <h4 className="text-lg font-bold text-gray-900 mb-3">
                           On-Course Coaching (9 Hole Lesson)
                         </h4>
@@ -564,16 +603,16 @@ export function AdultPrivateGolfInstructionClient({
                           {pricingOptions
                             .filter((p: any) => p.isOnCourse)
                             .map((pkg: any) => {
-                              const isUnavailable =
-                                !isProgramActive || noOpenTimes;
+                              const packageBlockReason =
+                                getPackageBlockReason(pkg);
+                              const isUnavailable = Boolean(packageBlockReason);
                               const content = (
                                 <div
-                                  key={pkg.id}
                                   onClick={() => {
                                     if (!isUnavailable) handlePriceSelect(pkg);
                                   }}
                                   className={`p-4 rounded-xl border-2 transition-all flex items-center justify-between
-                                    ${isUnavailable ? "opacity-50 cursor-not-allowed bg-gray-50 border-gray-200" : "cursor-pointer"}
+                                    ${isUnavailable ? "opacity-50 pointer-events-none bg-gray-50 border-gray-200" : "cursor-pointer"}
                                     ${
                                       !isUnavailable &&
                                       selectedPackageId === pkg.id
@@ -608,29 +647,14 @@ export function AdultPrivateGolfInstructionClient({
                                 </div>
                               );
 
-                              if (isUnavailable) {
-                                return (
-                                  <TooltipProvider
-                                    key={pkg.id}
-                                    delayDuration={0}
-                                  >
-                                    <Tooltip disableHoverableContent>
-                                      <TooltipTrigger asChild>
-                                        {content}
-                                      </TooltipTrigger>
-                                      <TooltipContent side="bottom">
-                                        <p>
-                                          {!isProgramActive
-                                            ? "Program no longer available"
-                                            : "No sessions currently available"}
-                                        </p>
-                                      </TooltipContent>
-                                    </Tooltip>
-                                  </TooltipProvider>
-                                );
-                              }
-
-                              return content;
+                              return (
+                                <DisabledActionTooltip
+                                  key={pkg.id}
+                                  reason={packageBlockReason}
+                                >
+                                  {content}
+                                </DisabledActionTooltip>
+                              );
                             })}
                         </div>
                       </div>
@@ -656,7 +680,10 @@ export function AdultPrivateGolfInstructionClient({
                           Select Dates & Times
                         </h3>
 
-                        <div className="bg-gray-50 rounded-xl p-6 border border-gray-100 h-full flex flex-col justify-center">
+                        <div
+                          data-program-reveal
+                          className="bg-gray-50 rounded-xl p-6 border border-gray-100 h-full flex flex-col justify-center"
+                        >
                           <div className="flex items-center gap-4 mb-6">
                             <div className="flex-1">
                               <p className="text-sm font-medium text-gray-900">
@@ -675,18 +702,8 @@ export function AdultPrivateGolfInstructionClient({
                             )}
                           </div>
 
-                          {!selectedDuration || !isProgramActive ? (
-                            <DisabledActionTooltip
-                              reason={
-                                getPurchaseBlockReason({
-                                  isProgramActive,
-                                  noSessions: noOpenTimes,
-                                  needsSelection: !selectedDuration,
-                                  selectionLabel:
-                                    "Please select a package above first",
-                                }) ?? "Please select a package above first"
-                              }
-                            >
+                          {calendarBlockReason ? (
+                            <DisabledActionTooltip reason={calendarBlockReason}>
                               <Button
                                 className="w-full h-14 bg-white border-2 border-gray-200 text-gray-400 pointer-events-none text-sm font-bold flex items-center justify-center gap-3 rounded-xl shadow-sm"
                                 disabled
@@ -718,7 +735,7 @@ export function AdultPrivateGolfInstructionClient({
                           Checkout
                         </h3>
 
-                        <div className="space-y-3">
+                        <div data-program-reveal className="space-y-3">
                           <DisabledActionTooltip reason={cartBlockReason}>
                             <button
                               disabled={Boolean(purchaseBlockReason) || isBuyNowLoading}
@@ -767,7 +784,10 @@ export function AdultPrivateGolfInstructionClient({
                     </div>
 
                     {/* Call Option */}
-                    <div className="mt-8 pt-6 border-t flex flex-col items-center justify-center text-center">
+                    <div
+                      data-program-reveal
+                      className="mt-8 pt-6 border-t flex flex-col items-center justify-center text-center"
+                    >
                       <span className="text-sm text-gray-500 mb-3 bg-white px-3 -mt-9">
                         OR
                       </span>

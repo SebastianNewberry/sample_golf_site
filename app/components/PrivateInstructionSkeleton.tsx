@@ -8,42 +8,86 @@ import { ProgramSidebarNav } from "@/app/components/ProgramSidebarNav";
 import { SessionSchedulePanel } from "@/app/components/SessionSchedulePanel";
 import {
   programCardImageContainer,
+  programCardImageFrame,
   programCardImageFrameJuniorPrivate,
   programCardImageFrameTall,
   programPageContent,
   programPageGrid,
 } from "@/app/components/program-page-layout";
-import { getProgramPageTitle } from "@/lib/program-nav-links";
+import {
+  getProgramPageTitle,
+  type ProgramNavVariant,
+} from "@/lib/program-nav-links";
 import { getProgramMobileNavOpen } from "@/lib/use-program-sidebar-nav";
 import { ProgramSkeletonHandoff } from "@/app/components/ProgramSkeletonHandoff";
 
-type PrivateInstructionLayout = "adult" | "junior";
+type PrivateInstructionLayout = "adult" | "junior" | "developmental-series";
 
-const layoutSpans: Record<
+const layoutConfig: Record<
   PrivateInstructionLayout,
-  { center: string; right: string }
+  {
+    navVariant: ProgramNavVariant;
+    center: string;
+    right: string;
+    imageFrame: string;
+    step1Title: string;
+    step2Title: string;
+    packageCount: number;
+    packageGridClass: string;
+    packageCardPadding: string;
+    descriptionParagraphs: number;
+  }
 > = {
-  adult: { center: "lg:col-span-6", right: "lg:col-span-4" },
-  junior: { center: "lg:col-span-6", right: "lg:col-span-4" },
+  adult: {
+    navVariant: "adult",
+    center: "lg:col-span-6",
+    right: "lg:col-span-4",
+    imageFrame: programCardImageFrameTall,
+    step1Title: "Select Package",
+    step2Title: "Select Dates & Times",
+    packageCount: 4,
+    packageGridClass: "grid grid-cols-2 gap-4 md:grid-cols-4",
+    packageCardPadding: "p-2",
+    descriptionParagraphs: 2,
+  },
+  junior: {
+    navVariant: "junior",
+    center: "lg:col-span-6",
+    right: "lg:col-span-4",
+    imageFrame: programCardImageFrameJuniorPrivate,
+    step1Title: "Select Private Instruction Package",
+    step2Title: "Select Dates & Times",
+    packageCount: 4,
+    packageGridClass: "grid grid-cols-2 gap-4 md:grid-cols-4",
+    packageCardPadding: "p-2",
+    descriptionParagraphs: 2,
+  },
+  "developmental-series": {
+    navVariant: "junior",
+    center: "lg:col-span-6",
+    right: "lg:col-span-4",
+    imageFrame: programCardImageFrame,
+    step1Title: "Select Series Package",
+    step2Title: "Select Session Dates",
+    packageCount: 3,
+    packageGridClass: "grid grid-cols-2 gap-4 md:grid-cols-3",
+    packageCardPadding: "p-4",
+    descriptionParagraphs: 3,
+  },
 };
 
 /**
- * Skeleton for private instruction pages.
- * Adult and junior pages use different 13-column splits — must match each client.
+ * Skeleton for private instruction and series-style pages (package + calendar + checkout).
  */
 export function PrivateInstructionSkeleton({
   layout = "junior",
 }: {
   layout?: PrivateInstructionLayout;
 }) {
-  const spans = layoutSpans[layout];
-  const imageFrame =
-    layout === "junior"
-      ? programCardImageFrameJuniorPrivate
-      : programCardImageFrameTall;
+  const config = layoutConfig[layout];
   const showMobileNav = getProgramMobileNavOpen();
   const pathname = usePathname();
-  const title = getProgramPageTitle(pathname, layout);
+  const title = getProgramPageTitle(pathname, config.navVariant);
 
   return (
     <ProgramSkeletonHandoff>
@@ -59,19 +103,21 @@ export function PrivateInstructionSkeleton({
             />
           )}
 
-          <ProgramSidebarNav variant={layout} mode="desktop" />
+          <ProgramSidebarNav variant={config.navVariant} mode="desktop" />
           {showMobileNav && (
             <div className="lg:hidden mb-2">
-              <ProgramSidebarNav variant={layout} mode="mobile" />
+              <ProgramSidebarNav variant={config.navVariant} mode="mobile" />
             </div>
           )}
 
           <SessionSchedulePanel
               footnote={
-                <Shimmer className="mt-2 h-3 w-full rounded" />
+                <div data-skeleton-slot>
+                  <Shimmer className="mt-2 h-3 w-full rounded" />
+                </div>
               }
             >
-            <div className="relative overflow-visible p-3">
+            <div data-skeleton-slot className="relative overflow-visible p-3">
 
               <div className="grid grid-cols-2 gap-2 overflow-visible">
                 {[1, 2, 3].map((m) => (
@@ -136,11 +182,14 @@ export function PrivateInstructionSkeleton({
         </div>
 
         {/* Center: hero + description + pricing + scheduling */}
-        <div className={cn("min-w-0", spans.center)}>
+        <div className={cn("min-w-0", config.center)}>
           <div className="overflow-hidden rounded-xl bg-white shadow-lg">
             <div className={programCardImageContainer}>
-              <div className={`${imageFrame} bg-gray-200`}>
-                <div className="absolute inset-0 bg-gradient-to-b from-muted/30 to-muted/60" />
+              <div className={`${config.imageFrame} bg-gray-200`}>
+                <div
+                  data-skeleton-slot
+                  className="absolute inset-0 bg-gradient-to-b from-muted/30 to-muted/60"
+                />
               </div>
             </div>
 
@@ -149,7 +198,7 @@ export function PrivateInstructionSkeleton({
                 <h1 className="text-lg font-bold text-gray-900 mb-2">{title}</h1>
               ) : null}
 
-                <div className="mb-8 space-y-4">
+                <div data-skeleton-slot className="mb-8 space-y-4">
                   <div className="space-y-1">
                     <Shimmer className="h-3.5 w-full rounded" />
                     <Shimmer className="h-3.5 w-full rounded" />
@@ -159,6 +208,13 @@ export function PrivateInstructionSkeleton({
                     <Shimmer className="h-3.5 w-full rounded" />
                     <Shimmer className="h-3.5 w-4/5 rounded" />
                   </div>
+                  {config.descriptionParagraphs >= 3 && (
+                    <div className="space-y-1">
+                      <Shimmer className="h-3.5 w-full rounded" />
+                      <Shimmer className="h-3.5 w-[92%] rounded" />
+                      <Shimmer className="h-3.5 w-3/4 rounded" />
+                    </div>
+                  )}
                 </div>
 
                 <div className="mb-10">
@@ -166,16 +222,17 @@ export function PrivateInstructionSkeleton({
                     <span className="flex h-8 w-8 items-center justify-center rounded-full bg-green-100 text-sm font-bold text-green-700">
                       1
                     </span>
-                    {layout === "adult"
-                      ? "Select Package"
-                      : "Select Private Instruction Package"}
+                    {config.step1Title}
                   </h3>
 
-                  <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-                    {[1, 2, 3, 4].map((i) => (
+                  <div data-skeleton-slot className={config.packageGridClass}>
+                    {Array.from({ length: config.packageCount }).map((_, i) => (
                       <div
                         key={i}
-                        className="flex min-h-[8rem] flex-col items-center justify-center gap-1 rounded-xl border-2 border-gray-100 bg-white p-2 shadow-sm"
+                        className={cn(
+                          "flex min-h-[8rem] flex-col items-center justify-center gap-1 rounded-xl border-2 border-gray-100 bg-white shadow-sm",
+                          config.packageCardPadding,
+                        )}
                       >
                         <Shimmer className="h-4 w-20 rounded" />
                         <Shimmer className="my-1 h-8 w-16 rounded" />
@@ -192,9 +249,12 @@ export function PrivateInstructionSkeleton({
                         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-green-100 text-sm font-bold text-green-700">
                           2
                         </span>
-                        Select Dates & Times
+                        {config.step2Title}
                       </h3>
-                      <div className="flex h-full flex-col justify-center rounded-xl border border-gray-100 bg-gray-50 p-6">
+                      <div
+                        data-skeleton-slot
+                        className="flex h-full flex-col justify-center rounded-xl border border-gray-100 bg-gray-50 p-6"
+                      >
                         <div className="mb-6 space-y-1">
                           <Shimmer className="h-3.5 w-44 rounded" />
                           <Shimmer className="h-3 w-36 rounded" />
@@ -210,11 +270,22 @@ export function PrivateInstructionSkeleton({
                         </span>
                         Checkout
                       </h3>
-                      <div className="space-y-3">
+                      <div data-skeleton-slot className="space-y-3">
                         <Shimmer className="h-12 w-full rounded-xl" />
                         <Shimmer className="h-12 w-full rounded-xl" />
                       </div>
                     </div>
+                  </div>
+
+                  {/* Call Option */}
+                  <div
+                    data-skeleton-slot
+                    className="mt-8 flex flex-col items-center justify-center border-t pt-6 text-center"
+                  >
+                    <span className="-mt-9 mb-3 bg-white px-3 text-sm text-gray-400">
+                      OR
+                    </span>
+                    <Shimmer className="h-5 w-56 rounded" />
                   </div>
                 </div>
             </div>
@@ -222,12 +293,12 @@ export function PrivateInstructionSkeleton({
         </div>
 
         {/* Right: features + details */}
-        <div className={cn("min-w-0 space-y-6", spans.right)}>
+        <div className={cn("min-w-0 space-y-6", config.right)}>
           <div className="rounded-xl bg-white p-8 shadow-sm">
             <h2 className="mb-4 text-2xl font-bold text-gray-800">
               Program Features
             </h2>
-              <div className="space-y-3">
+              <div data-skeleton-slot className="space-y-3">
                 {[1, 2, 3, 4, 5, 6, 7].map((i) => (
                   <div key={i} className="flex items-center gap-3">
                     <Shimmer className="h-5 w-5 shrink-0 rounded-full" />
@@ -241,7 +312,7 @@ export function PrivateInstructionSkeleton({
             <h2 className="mb-4 text-2xl font-bold text-gray-800">
               Program Details
             </h2>
-              <div className="grid gap-4">
+              <div data-skeleton-slot className="grid gap-4">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="flex items-start gap-4 py-3">
                     <Shimmer className="mt-0.5 h-6 w-6 shrink-0 rounded" />

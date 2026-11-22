@@ -40,7 +40,7 @@ export default function AdultPrivateGolfInstruction() {
               Adult Private Golf Instruction
             </h1>
           </div>
-          <div className="lg:col-span-7">
+          <div data-program-reveal className="lg:col-span-7">
             <ProgramComingSoonCard programName="Adult Private Golf Instruction" />
           </div>
         </div>
@@ -53,6 +53,7 @@ export default function AdultPrivateGolfInstruction() {
       program={record.program}
       initialAvailableSlots={slots}
       slotsLoading={loading}
+      reveal={revealOnReady.current}
     />
   );
 }

@@ -14,9 +14,11 @@ export function SessionSchedulePanel({
         <CardHeader className="py-4">
           <CardTitle className="text-lg">Session Schedule</CardTitle>
         </CardHeader>
-        <CardContent className="p-0">{children}</CardContent>
+        <CardContent className="p-0" data-program-reveal>
+          {children}
+        </CardContent>
       </Card>
-      {footnote}
+      {footnote && <div data-program-reveal>{footnote}</div>}
     </div>
   );
 }

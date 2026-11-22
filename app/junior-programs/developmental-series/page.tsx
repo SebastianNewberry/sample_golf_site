@@ -1,6 +1,7 @@
 "use client";
 
 import { LoadedProgramPage } from "@/app/components/LoadedProgramPage";
+import { PrivateInstructionSkeleton } from "@/app/components/PrivateInstructionSkeleton";
 import { DevelopmentalSeriesPageWrapper } from "@/app/components/DevelopmentalSeriesPageWrapper";
 import { DevelopmentalSeriesClient } from "./DevelopmentalSeriesClient";
 
@@ -9,6 +10,7 @@ export default function JuniorDevelopmentalSeries() {
     <LoadedProgramPage
       programId="cc6a73ca-95fb-4acb-be01-6cee4ce44475"
       variant="junior"
+      skeleton={<PrivateInstructionSkeleton layout="developmental-series" />}
       missingTitle="Junior Developmental Series"
       missingName="Junior Developmental Series"
     >

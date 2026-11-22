@@ -62,14 +62,16 @@ export function ProgramCard({
       {/* Image */}
       <div className={programCardImageContainer}>
         <div className={imageFrame}>
-          <Image
-            src={imageUrl || defaultImage}
-            alt={alt}
-            width={600}
-            height={480}
-            className={`h-full w-full ${imageFitClass} ${imageClassName || ""}`}
-            priority
-          />
+          <div data-program-reveal className="h-full w-full">
+            <Image
+              src={imageUrl || defaultImage}
+              alt={alt}
+              width={600}
+              height={480}
+              className={`h-full w-full ${imageFitClass} ${imageClassName || ""}`}
+              priority
+            />
+          </div>
         </div>
       </div>
 
@@ -80,6 +82,7 @@ export function ProgramCard({
           fallback={title}
           className="text-lg font-bold text-gray-900 mb-2"
         />
+        <div data-program-reveal>
           <div className="text-gray-700 text-sm leading-relaxed mb-6 [&_p]:mb-3 [&_h2]:text-xl [&_h2]:font-bold [&_h2]:mb-2 [&_h2]:mt-4 [&_h3]:text-lg [&_h3]:font-semibold [&_h3]:mb-2 [&_h3]:mt-3 [&_ul]:list-disc [&_ul]:ml-5 [&_ol]:list-decimal [&_ol]:ml-5 [&_li]:mb-1 font-sans">
             <SafeHTML html={description} />
           </div>
@@ -99,6 +102,7 @@ export function ProgramCard({
 
           {/* Extra content after purchase section */}
           {extraContent}
+        </div>
       </div>
     </div>
   );

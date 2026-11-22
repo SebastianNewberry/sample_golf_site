@@ -41,6 +41,7 @@ export function LoadedProgramPage({
   programId,
   variant,
   tallImage = false,
+  skeleton,
   missingTitle,
   missingName,
   children,
@@ -48,6 +49,7 @@ export function LoadedProgramPage({
   programId: string;
   variant: "adult" | "junior";
   tallImage?: boolean;
+  skeleton?: ReactNode;
   missingTitle: string;
   missingName: string;
   children: (program: LoadedProgramRenderArgs) => ReactNode;
@@ -74,7 +76,11 @@ export function LoadedProgramPage({
   }
 
   if (status !== "ready") {
-    return <ProgramPageSkeleton variant={variant} tallImage={tallImage} />;
+    return (
+      skeleton ?? (
+        <ProgramPageSkeleton variant={variant} tallImage={tallImage} />
+      )
+    );
   }
 
   const record: ProgramCatalogRecord | null = getProgram(programId);
@@ -100,7 +106,7 @@ export function LoadedProgramPage({
                 {missingTitle}
               </h1>
             </div>
-            <div className="lg:col-span-7">
+            <div data-program-reveal className="lg:col-span-7">
               <ProgramComingSoonCard programName={missingName} />
             </div>
           </>

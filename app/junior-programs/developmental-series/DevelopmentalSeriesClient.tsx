@@ -40,8 +40,12 @@ import { useProgramSidebarNav } from "@/lib/use-program-sidebar-nav";
 import { SessionSchedulePanel } from "@/app/components/SessionSchedulePanel";
 import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
-import { getPurchaseBlockReason } from "@/lib/purchase-availability";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  getPurchaseBlockReason,
+  NO_SESSIONS_AVAILABLE,
+  NOT_ENOUGH_SESSIONS_AVAILABLE,
+  PROGRAM_NO_LONGER_AVAILABLE,
+} from "@/lib/purchase-availability";
 
 interface DevelopmentalSeriesClientProps {
   program: {
@@ -305,12 +309,51 @@ export function DevelopmentalSeriesClient({
     }
   };
 
-  const purchaseBlockReason = getPurchaseBlockReason({
-    isProgramActive,
-    noSessions: availableSlots.length === 0,
-    needsSelection: selectedSlots.length < maxSlots || !selectedPackageId,
-    selectionLabel: "Please select a package above first",
-  });
+  // Count slots that are not full and not already in the cart
+  const bookableSlotsCount = useMemo(() => {
+    return availableSlots.filter((slot) => {
+      const isInCart = cartSlots.some(
+        (c) => c.date === slot.date && c.startTime === slot.startTime,
+      );
+      if (isInCart) return false;
+      const key = `${slot.date}|${slot.startTime}`;
+      const cap = slotCapacities[key];
+      if (cap && cap.enrolled >= cap.capacity) return false;
+      return true;
+    }).length;
+  }, [availableSlots, cartSlots, slotCapacities]);
+
+  const noBookableSessions = bookableSlotsCount === 0;
+
+  const getPackageBlockReason = (pkg: { sessionCount?: number | string }) => {
+    if (!isProgramActive) return PROGRAM_NO_LONGER_AVAILABLE;
+    if (noBookableSessions) return NO_SESSIONS_AVAILABLE;
+    const needed = Number(pkg.sessionCount) || 1;
+    if (bookableSlotsCount < needed) return NOT_ENOUGH_SESSIONS_AVAILABLE;
+    return null;
+  };
+
+  const calendarBlockReason = !isProgramActive
+    ? PROGRAM_NO_LONGER_AVAILABLE
+    : noBookableSessions
+      ? NO_SESSIONS_AVAILABLE
+      : !selectedPackageId
+        ? "Please select a package above first"
+        : bookableSlotsCount < maxSlots
+          ? NOT_ENOUGH_SESSIONS_AVAILABLE
+          : null;
+
+  const purchaseBlockReason =
+    selectedPackageId && !noBookableSessions && bookableSlotsCount < maxSlots
+      ? NOT_ENOUGH_SESSIONS_AVAILABLE
+      : getPurchaseBlockReason({
+          isProgramActive,
+          noSessions: noBookableSessions,
+          needsSelection: selectedSlots.length < maxSlots || !selectedPackageId,
+          selectionLabel: selectedPackageId
+            ? "Please select your session dates first"
+            : "Please select a package above first",
+        });
   const addToCartStatus: CartButtonStatus = isAddingToCart
     ? "adding"
     : showSuccess
@@ -386,11 +429,13 @@ export function DevelopmentalSeriesClient({
             {/* Image */}
             <div className={programCardImageContainer}>
               <div className={programCardImageFrame}>
-                <img
-                  src="/junior_development_series.gif"
-                  alt="Junior Developmental Series"
-                  className={programCardImageClass}
-                />
+                <div data-program-reveal className="h-full w-full">
+                  <img
+                    src="/junior_development_series.gif"
+                    alt="Junior Developmental Series"
+                    className={programCardImageClass}
+                  />
+                </div>
               </div>
             </div>
 
@@ -402,7 +447,7 @@ export function DevelopmentalSeriesClient({
                 className="text-lg font-bold text-gray-900 mb-2"
               />
 
-              <div className="space-y-4 mb-8">
+              <div data-program-reveal className="space-y-4 mb-8">
                 <p className="text-sm text-gray-600 leading-relaxed">
                   Our <strong>Junior Developmental Series</strong> is designed
                   for intermediate to advanced junior golfers looking to expand
@@ -432,18 +477,20 @@ export function DevelopmentalSeriesClient({
                 </h3>
 
                 {pricingOptions.length > 0 ? (
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                  <div
+                    data-program-reveal
+                    className="grid grid-cols-2 md:grid-cols-3 gap-4"
+                  >
                     {pricingOptions.map((pkg: any) => {
-                      const isUnavailable =
-                        !isProgramActive || availableSlots.length === 0;
+                      const packageBlockReason = getPackageBlockReason(pkg);
+                      const isUnavailable = Boolean(packageBlockReason);
                       const content = (
                         <div
-                          key={pkg.id}
                           onClick={() => {
                             if (!isUnavailable) handlePriceSelect(pkg);
                           }}
                           className={`p-4 rounded-xl border-2 transition-all flex flex-col items-center justify-center text-center gap-1 min-h-[8rem]
-                            ${isUnavailable ? "opacity-50 cursor-not-allowed bg-gray-50 border-gray-200" : "cursor-pointer"}
+                            ${isUnavailable ? "opacity-50 pointer-events-none bg-gray-50 border-gray-200" : "cursor-pointer"}
                             ${
                               !isUnavailable && selectedPackageId === pkg.id
                                 ? "bg-[hsl(var(--golf-orange))]/5 border-[hsl(var(--golf-orange))] shadow-sm"
@@ -464,26 +511,14 @@ export function DevelopmentalSeriesClient({
                         </div>
                       );
 
-                      if (isUnavailable) {
-                        return (
-                          <TooltipProvider key={pkg.id} delayDuration={0}>
-                            <Tooltip disableHoverableContent>
-                              <TooltipTrigger asChild>
-                                {content}
-                              </TooltipTrigger>
-                              <TooltipContent side="bottom" className="pointer-events-none">
-                                <p>
-                                  {!isProgramActive
-                                    ? "Program no longer available"
-                                    : "No sessions currently available"}
-                                </p>
-                              </TooltipContent>
-                            </Tooltip>
-                          </TooltipProvider>
-                        );
-                      }
-
-                      return content;
+                      return (
+                        <DisabledActionTooltip
+                          key={pkg.id}
+                          reason={packageBlockReason}
+                        >
+                          {content}
+                        </DisabledActionTooltip>
+                      );
                     })}
                   </div>
                 ) : (
@@ -505,7 +540,10 @@ export function DevelopmentalSeriesClient({
                       Select Session Dates
                     </h3>
 
-                    <div className="bg-gray-50 rounded-xl p-6 border border-gray-100 h-full flex flex-col justify-center">
+                    <div
+                      data-program-reveal
+                      className="bg-gray-50 rounded-xl p-6 border border-gray-100 h-full flex flex-col justify-center"
+                    >
                       <div className="flex items-center gap-4 mb-6">
                         <div className="flex-1">
                           <p className="text-sm font-medium text-gray-900">
@@ -524,18 +562,8 @@ export function DevelopmentalSeriesClient({
                         )}
                       </div>
 
-                      {!selectedPackageId || !isProgramActive ? (
-                        <DisabledActionTooltip
-                          reason={
-                            getPurchaseBlockReason({
-                              isProgramActive,
-                              noSessions: availableSlots.length === 0,
-                              needsSelection: !selectedPackageId,
-                              selectionLabel:
-                                "Please select a package above first",
-                            }) ?? "Please select a package above first"
-                          }
-                        >
+                      {calendarBlockReason ? (
+                        <DisabledActionTooltip reason={calendarBlockReason}>
                           <Button
                             className="w-full h-14 bg-white border-2 border-gray-200 text-gray-400 pointer-events-none text-sm font-bold flex items-center justify-center gap-3 rounded-xl shadow-sm"
                             disabled
@@ -567,7 +595,7 @@ export function DevelopmentalSeriesClient({
                       Checkout
                     </h3>
 
-                    <div className="space-y-3">
+                    <div data-program-reveal className="space-y-3">
                       <DisabledActionTooltip reason={cartBlockReason}>
                         <button
                           disabled={Boolean(purchaseBlockReason) || isBuyNowLoading}
@@ -616,7 +644,10 @@ export function DevelopmentalSeriesClient({
                 </div>
 
                 {/* Call Option */}
-                <div className="mt-8 pt-6 border-t flex flex-col items-center justify-center text-center">
+                <div
+                  data-program-reveal
+                  className="mt-8 pt-6 border-t flex flex-col items-center justify-center text-center"
+                >
                   <span className="text-sm text-gray-500 mb-3 bg-white px-3 -mt-9">
                     OR
                   </span>

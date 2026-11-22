@@ -99,15 +99,17 @@ function InvisibleCalendarSpacer() {
 function SessionScheduleCard() {
   return (
     <SessionSchedulePanel>
-      {[1, 2, 3, 4].map((i) => (
-        <div
-          key={i}
-          className="flex items-center justify-between border-b border-gray-50 px-4 py-3 last:border-0"
-        >
-          <Shimmer className="h-4 min-w-0 flex-1 rounded" />
-          <Shimmer className="ml-3 h-4 w-4 shrink-0 rounded-sm" />
-        </div>
-      ))}
+      <div data-skeleton-slot>
+        {[1, 2, 3, 4].map((i) => (
+          <div
+            key={i}
+            className="flex items-center justify-between border-b border-gray-50 px-4 py-3 last:border-0"
+          >
+            <Shimmer className="h-4 min-w-0 flex-1 rounded" />
+            <Shimmer className="ml-3 h-4 w-4 shrink-0 rounded-sm" />
+          </div>
+        ))}
+      </div>
     </SessionSchedulePanel>
   );
 }
@@ -157,7 +159,10 @@ export function ProgramPageSkeleton({
           <div className="overflow-hidden rounded-xl bg-white shadow-lg">
             <div className={programCardImageContainer}>
               <div className={`${imageFrame} bg-gray-200`}>
-                <div className="absolute inset-0 bg-gradient-to-b from-muted/30 to-muted/60" />
+                <div
+                  data-skeleton-slot
+                  className="absolute inset-0 bg-gradient-to-b from-muted/30 to-muted/60"
+                />
               </div>
             </div>
 
@@ -166,7 +171,8 @@ export function ProgramPageSkeleton({
                 <h1 className="text-lg font-bold text-gray-900 mb-2">{title}</h1>
               ) : null}
 
-              {/* Description — matches ProgramCard `text-sm leading-relaxed` */}
+              <div data-skeleton-slot className="space-y-6">
+                {/* Description — matches ProgramCard `text-sm leading-relaxed` */}
                 <div className="mb-6 space-y-3">
                   <Shimmer className="h-3.5 w-full rounded" />
                   <Shimmer className="h-3.5 w-[96%] rounded" />
@@ -194,6 +200,7 @@ export function ProgramPageSkeleton({
                   <Shimmer className="h-12 w-full rounded-xl" />
                   <Shimmer className="h-12 w-full rounded-xl" />
                 </div>
+              </div>
             </div>
           </div>
         </div>
@@ -204,7 +211,7 @@ export function ProgramPageSkeleton({
             <h2 className="mb-4 text-2xl font-bold text-gray-800">
               Program Features
             </h2>
-              <div className="space-y-3">
+              <div data-skeleton-slot className="space-y-3">
                 {[1, 2, 3, 4, 5, 6, 7].map((i) => (
                   <div key={i} className="flex items-center gap-3">
                     <Shimmer className="h-5 w-5 shrink-0 rounded-full" />
@@ -218,7 +225,7 @@ export function ProgramPageSkeleton({
             <h2 className="mb-4 text-2xl font-bold text-gray-800">
               Program Details
             </h2>
-              <div className="grid gap-4">
+              <div data-skeleton-slot className="grid gap-4">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="flex items-start gap-4 py-3">
                     <Shimmer className="mt-0.5 h-6 w-6 shrink-0 rounded" />

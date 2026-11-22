@@ -43,11 +43,13 @@ export function DevelopmentalSeriesCard({
     <div className="bg-white rounded-xl shadow-lg overflow-hidden">
       <div className={programCardImageContainer}>
         <div className={programCardImageFrame}>
-          <img
-            src="/junior_development_series.gif"
-            alt="Junior Developmental Series"
-            className={programCardImageClass}
-          />
+          <div data-program-reveal className="h-full w-full">
+            <img
+              src="/junior_development_series.gif"
+              alt="Junior Developmental Series"
+              className={programCardImageClass}
+            />
+          </div>
         </div>
       </div>
 
@@ -57,6 +59,7 @@ export function DevelopmentalSeriesCard({
           fallback="Junior Developmental Series"
           className="text-lg font-bold text-gray-900 mb-2"
         />
+        <div data-program-reveal>
         <p className="text-gray-700 text-sm leading-relaxed mb-2">
           Our <strong>Junior Developmental Series</strong> is designed for
           intermediate to advanced junior golfers looking to expand their golf
@@ -115,6 +118,7 @@ export function DevelopmentalSeriesCard({
           selectedSessionId={currentSessionId}
           onSessionChange={handleSessionChange}
         />
+        </div>
       </div>
     </div>
   );

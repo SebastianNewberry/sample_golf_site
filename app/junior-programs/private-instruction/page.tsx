@@ -40,7 +40,7 @@ export default function JuniorPrivateGolfInstruction() {
               Junior Private Golf Instruction
             </h1>
           </div>
-          <div className="lg:col-span-7">
+          <div data-program-reveal className="lg:col-span-7">
             <ProgramComingSoonCard programName="Junior Private Golf Instruction" />
           </div>
         </div>
@@ -53,6 +53,7 @@ export default function JuniorPrivateGolfInstruction() {
       program={record.program}
       initialAvailableSlots={slots}
       slotsLoading={loading}
+      reveal={revealOnReady.current}
     />
   );
 }
