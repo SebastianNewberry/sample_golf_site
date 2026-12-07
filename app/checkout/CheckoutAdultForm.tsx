@@ -266,24 +266,28 @@ export function CheckoutAdultForm({
 
         {/* Navigation Buttons */}
         <div className="flex flex-col gap-3 pt-4 border-t border-gray-100">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2.5 sm:gap-3">
             <Button
               type="button"
               variant="outline"
+              size="sm"
               onClick={onBack}
               disabled={isProcessing}
-              className="shrink-0 border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
+              className="h-10 shrink-0 px-3 sm:px-4 text-sm font-medium border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
             >
-              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              <ArrowLeft className="mr-1 h-4 w-4 shrink-0" />
               Back
             </Button>
             <Button
               type="submit"
+              size="sm"
               disabled={isProcessing}
-              className="flex-1 sm:flex-initial sm:min-w-[190px] bg-orange-500 enabled:hover:bg-orange-600 text-white font-semibold cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed"
+              className="h-10 min-w-0 flex-1 sm:flex-initial px-4 sm:px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed"
             >
-              {isLast ? "Continue to Payment" : "Next Registration"}
-              <ArrowRight className="ml-1.5 h-4 w-4" />
+              <span className="truncate">
+                {isLast ? "Continue to Payment" : "Next Registration"}
+              </span>
+              <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
             </Button>
           </div>
           <div className="text-center">

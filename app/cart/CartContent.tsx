@@ -19,8 +19,55 @@ import {
   Clock,
   Users,
   ChevronUp,
+  MapPin,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import {
+  getCurrentAcademyLocation,
+  type AcademyLocationInfo,
+} from "@/lib/academy-location";
+
+function CartLocationCard({ location }: { location: AcademyLocationInfo }) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+      <div className="flex items-center justify-between gap-2 bg-orange-500 px-3.5 py-2">
+        <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-white">
+          <MapPin className="h-3.5 w-3.5 shrink-0" />
+          Program Location
+        </span>
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-white/90">
+          {location.season}
+        </span>
+      </div>
+      <div className="h-36 sm:h-40 w-full bg-gray-100">
+        <iframe
+          title={`${location.name} map`}
+          src={location.embedMapUrl}
+          width="100%"
+          height="100%"
+          style={{ border: 0 }}
+          allowFullScreen
+          loading="lazy"
+          referrerPolicy="no-referrer-when-downgrade"
+          className="h-full w-full"
+        />
+      </div>
+      <div className="px-3.5 py-2.5">
+        <p className="text-sm font-semibold text-gray-800 leading-snug">
+          {location.name}
+        </p>
+        <a
+          href={location.mapsHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-xs text-gray-600 underline underline-offset-2 hover:text-green-700 transition-colors"
+        >
+          {location.address}, {location.cityStateZip}
+        </a>
+      </div>
+    </div>
+  );
+}
 import { validateCartAvailability } from "@/app/actions/validation";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle } from "lucide-react";
@@ -93,6 +140,7 @@ export default function CartContent() {
   >([]);
   const [isValidating, setIsValidating] = React.useState(false);
   const [mobileSummaryOpen, setMobileSummaryOpen] = React.useState(false);
+  const currentLocation = React.useMemo(() => getCurrentAcademyLocation(), []);
 
   const validateCart = React.useCallback(async () => {
     setIsValidating(true);
@@ -294,7 +342,10 @@ export default function CartContent() {
             <div className="flex flex-wrap items-center justify-center gap-3">
               {adultBrowseHref ? (
                 <Link href={adultBrowseHref}>
-                  <Button className="bg-orange-500 enabled:hover:bg-orange-600 text-white px-5 text-sm font-semibold cursor-pointer">
+                  <Button
+                    size="sm"
+                    className="h-10 bg-orange-500 enabled:hover:bg-orange-600 text-white px-5 text-sm font-semibold cursor-pointer"
+                  >
                     Browse Adult Programs
                   </Button>
                 </Link>
@@ -303,7 +354,8 @@ export default function CartContent() {
                 <Link href={juniorBrowseHref}>
                   <Button
                     variant="outline"
-                    className="px-5 text-sm font-semibold cursor-pointer border-gray-300 bg-white text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
+                    size="sm"
+                    className="h-10 px-5 text-sm font-semibold cursor-pointer border-gray-300 bg-white text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
                   >
                     Browse Junior Programs
                   </Button>
@@ -746,11 +798,17 @@ export default function CartContent() {
                     );
                   })}
                 </Card>
+
+                {/* Mobile: current season academy location underneath cart */}
+                <div className="mt-4 lg:hidden">
+                  <CartLocationCard location={currentLocation} />
+                </div>
               </div>
 
               {/* Order summary — desktop sidebar */}
               <div className="hidden lg:block lg:col-span-1">
-                <Card className="p-8 bg-white sticky top-8 shadow-md">
+                <div className="sticky top-8 space-y-4">
+                  <Card className="p-8 bg-white shadow-md">
                   <h2 className="text-2xl font-bold text-gray-800 mb-6">
                     Order Summary
                   </h2>
@@ -808,23 +866,33 @@ export default function CartContent() {
                     <ArrowRight className="ml-2 w-5 h-5" />
                   </Button>
 
-                  <p className="text-sm text-gray-500 text-center mt-6">
-                    You&apos;ll complete registration forms for each program at
-                    checkout
-                  </p>
-                </Card>
+                    <p className="text-sm text-gray-500 text-center mt-6">
+                      You&apos;ll complete registration forms for each program at
+                      checkout
+                    </p>
+                  </Card>
+
+                  {/* Desktop: current season academy location underneath order summary */}
+                  <CartLocationCard location={currentLocation} />
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Order summary — mobile: sticky expandable bar that stops cleanly above Footer */}
+        {/* Order summary — mobile: sticky bar with visible promo link + expandable price breakdown */}
         <div
           className="sticky bottom-0 z-40 mt-4 border-t border-gray-200 bg-white shadow-[0_-6px_20px_rgba(0,0,0,0.07)] lg:hidden"
           style={{
             paddingBottom: "env(safe-area-inset-bottom, 0px)",
           }}
         >
+          <div className="border-b border-gray-100 bg-gray-50/70">
+            <div className="mx-auto w-[92%] max-w-6xl py-2">
+              <DiscountSection />
+            </div>
+          </div>
+
           <AnimatePresence initial={false}>
             {mobileSummaryOpen && (
               <motion.div
@@ -832,43 +900,40 @@ export default function CartContent() {
                 animate={{ height: "auto", opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
                 transition={{ duration: 0.2, ease: "easeOut" }}
-                className="overflow-hidden border-b border-gray-200 bg-gray-50/90"
+                className="overflow-hidden border-b border-gray-100 bg-white"
               >
-                <div className="mx-auto w-[92%] max-w-6xl py-3 space-y-3">
-                  <DiscountSection />
-                  <div className="space-y-1.5 pt-2 border-t border-gray-200/80">
-                    <div className="flex justify-between text-xs text-gray-600">
-                      <span>Subtotal</span>
-                      <span className="tabular-nums">${formatPrice(total)}</span>
+                <div className="mx-auto w-[92%] max-w-6xl py-2.5 space-y-1.5">
+                  <div className="flex justify-between text-xs text-gray-600">
+                    <span>Subtotal</span>
+                    <span className="tabular-nums">${formatPrice(total)}</span>
+                  </div>
+                  {appliedDiscount?.type === "promo" && discountAmount > 0 && (
+                    <div className="flex justify-between text-xs text-green-600">
+                      <span>Promo ({appliedDiscount.code})</span>
+                      <span className="font-medium tabular-nums">
+                        -${formatPrice(discountAmount)}
+                      </span>
                     </div>
-                    {appliedDiscount?.type === "promo" && discountAmount > 0 && (
+                  )}
+                  {taxAmount > 0 && (
+                    <div className="flex justify-between text-xs text-gray-600">
+                      <span>Taxes &amp; Fees</span>
+                      <span className="tabular-nums">
+                        ${formatPrice(taxAmount)}
+                      </span>
+                    </div>
+                  )}
+                  {appliedDiscount?.type === "gift_card" &&
+                    discountAmount > 0 && (
                       <div className="flex justify-between text-xs text-green-600">
-                        <span>Promo ({appliedDiscount.code})</span>
+                        <span>
+                          Gift Card ({appliedDiscount.code.slice(0, 4)}...)
+                        </span>
                         <span className="font-medium tabular-nums">
                           -${formatPrice(discountAmount)}
                         </span>
                       </div>
                     )}
-                    {taxAmount > 0 && (
-                      <div className="flex justify-between text-xs text-gray-600">
-                        <span>Taxes &amp; Fees</span>
-                        <span className="tabular-nums">
-                          ${formatPrice(taxAmount)}
-                        </span>
-                      </div>
-                    )}
-                    {appliedDiscount?.type === "gift_card" &&
-                      discountAmount > 0 && (
-                        <div className="flex justify-between text-xs text-green-600">
-                          <span>
-                            Gift Card ({appliedDiscount.code.slice(0, 4)}...)
-                          </span>
-                          <span className="font-medium tabular-nums">
-                            -${formatPrice(discountAmount)}
-                          </span>
-                        </div>
-                      )}
-                  </div>
                 </div>
               </motion.div>
             )}
@@ -899,7 +964,7 @@ export default function CartContent() {
               <Button
                 onClick={handleProceedToCheckout}
                 disabled={isValidating}
-                className="flex-1 min-h-11 bg-orange-500 enabled:hover:bg-orange-600 text-white py-2.5 text-base font-semibold cursor-pointer shadow-md enabled:hover:shadow-lg transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:shadow-none disabled:cursor-not-allowed"
+                className="h-11 flex-1 bg-orange-500 enabled:hover:bg-orange-600 text-white py-2.5 px-4 text-base font-semibold cursor-pointer shadow-md enabled:hover:shadow-lg transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:shadow-none disabled:cursor-not-allowed"
               >
                 Checkout
                 <ArrowRight className="ml-2 w-5 h-5 shrink-0" />

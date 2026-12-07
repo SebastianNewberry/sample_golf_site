@@ -615,7 +615,7 @@ export function CheckoutClient() {
                       })}
                     </div>
 
-                    <div className="flex items-center justify-end gap-3 pt-1">
+                    <div className="flex items-center justify-end gap-2.5 sm:gap-3 pt-1">
                       {/* Check if all forms are complete */}
                       {items.length > 0 &&
                       formDataList.length ===
@@ -624,26 +624,29 @@ export function CheckoutClient() {
                         <>
                           <Button
                             variant="outline"
+                            size="sm"
                             onClick={() => setCurrentStep(1)}
-                            className="border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
+                            className="h-10 shrink-0 px-3.5 sm:px-4 text-sm font-medium border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
                           >
                             Edit Forms
                           </Button>
                           <Button
+                            size="sm"
                             onClick={() => handleProceedToPayment(formDataList)}
-                            className="flex-1 sm:flex-initial sm:min-w-[180px] bg-orange-500 enabled:hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                            className="h-10 min-w-0 flex-1 sm:flex-initial px-4 sm:px-6 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer"
                           >
                             Pay Now
-                            <ArrowRight className="ml-2 h-4 w-4" />
+                            <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
                           </Button>
                         </>
                       ) : (
                         <Button
+                          size="sm"
                           onClick={() => setCurrentStep(1)}
-                          className="w-full sm:w-auto sm:min-w-[220px] bg-orange-500 enabled:hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                          className="h-10 w-full sm:w-auto px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer"
                         >
                           Continue to Registration
-                          <ArrowRight className="ml-2 h-4 w-4" />
+                          <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
                         </Button>
                       )}
                     </div>
