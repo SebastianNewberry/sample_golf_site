@@ -15,10 +15,11 @@ import {
   programCardImageFrameJuniorPrivate,
   programPageContent,
 } from "@/app/components/program-page-layout";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCart } from "@/app/components/cart/CartContext";
 import { addToCart } from "@/app/actions/cart";
-import { Loader2, CreditCard } from "lucide-react";
+import { CreditCard, ShoppingCart, Check } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   CartButtonLabel,
@@ -271,7 +272,7 @@ export function JuniorPrivateGolfInstructionClient({
     if (result.success) {
       setShowSuccess(true);
       setSelectedSlots([]); // Clear selection
-      setTimeout(() => setShowSuccess(false), 2000);
+      setTimeout(() => setShowSuccess(false), 3000);
     }
   };
 
@@ -333,7 +334,7 @@ export function JuniorPrivateGolfInstructionClient({
 
     if (result.success) {
       await refreshCart();
-      router.push("/checkout");
+      router.push("/cart");
     } else {
       setIsBuyNowLoading(false);
       // Optional: handle error
@@ -736,43 +737,44 @@ export function JuniorPrivateGolfInstructionClient({
                               onClick={handleBuyNow}
                               className={`w-full py-3 font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center gap-2 ${
                                 purchaseBlockReason || isBuyNowLoading
-                                  ? "bg-gray-200 text-gray-400"
+                                  ? "bg-gray-200 text-gray-400 cursor-not-allowed"
                                   : "bg-orange-500 hover:bg-orange-600 hover:shadow-lg text-white cursor-pointer"
                               } ${cartBlockReason ? "pointer-events-none" : ""}`}
                             >
-                              {isBuyNowLoading ? (
-                                <Loader2 className="w-5 h-5 animate-spin" />
-                              ) : (
-                                <CreditCard className="w-5 h-5" />
-                              )}
-                              {isBuyNowLoading
-                                ? "PROCESSING..."
-                                : `BUY NOW ${!purchaseBlockReason && selectedPrice > 0 ? `- $${selectedPrice}` : ""}`}
+                              <CreditCard className="w-5 h-5" />
+                              {`BUY NOW ${!purchaseBlockReason && selectedPrice > 0 ? `- $${selectedPrice}` : ""}`}
                             </button>
                           </DisabledActionTooltip>
 
                           <DisabledActionTooltip reason={cartBlockReason}>
                             <button
-                              disabled={Boolean(cartBlockReason) || isBuyNowLoading}
+                              disabled={Boolean(cartBlockReason) || isBuyNowLoading || isAddingToCart}
                               onClick={handleAddToCart}
                               aria-busy={isAddingToCart}
-                              className={`w-full py-3 font-bold text-sm border-2 rounded-xl transition-colors flex items-center justify-center ${
-                                cartBlockReason || isBuyNowLoading
-                                  ? "bg-gray-50 border-gray-100 text-gray-300"
-                                  : addToCartStatus === "idle"
-                                    ? "bg-green-50 text-green-700 border-green-600 hover:bg-green-200 hover:border-green-700 cursor-pointer"
-                                    : "bg-green-50 text-green-700 border-green-600"
+                              className={`w-full py-3 font-bold text-sm border-2 rounded-xl transition-colors flex items-center justify-center gap-2 ${
+                                cartBlockReason || isBuyNowLoading || isAddingToCart
+                                  ? "bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed"
+                                  : "bg-green-50 text-green-700 border-green-600 hover:bg-green-200 hover:border-green-700 cursor-pointer"
                               } ${cartBlockReason ? "pointer-events-none" : ""}`}
                             >
-                              <CartButtonLabel
-                                status={addToCartStatus}
-                                idleLabel="ADD TO CART"
-                                addingLabel="ADDING..."
-                                successLabel="ADDED!"
-                                iconClassName="w-5 h-5"
-                              />
+                              <ShoppingCart className="w-5 h-5" />
+                              ADD TO CART
                             </button>
                           </DisabledActionTooltip>
+
+                          {showSuccess && (
+                            <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
+                              <Check className="h-3.5 w-3.5 shrink-0" />
+                              <span>Added to cart</span>
+                              <span className="text-gray-300">·</span>
+                              <Link
+                                href="/cart"
+                                className="underline underline-offset-2 hover:text-green-800"
+                              >
+                                View cart
+                              </Link>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>

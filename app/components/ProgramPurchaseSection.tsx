@@ -151,6 +151,10 @@ function CompactMobileSessionSchedule({
   );
 }
 
+function isSessionSelectedCheck(sessionId: string): boolean {
+  return Boolean(sessionId && sessionId.trim() !== "");
+}
+
 function isSessionUnavailable(session: Session): boolean {
   const isStarted = session.startDate
     ? new Date() > new Date(session.startDate)
@@ -194,7 +198,8 @@ export function ProgramPurchaseSection({
 }: ProgramPurchaseSectionProps) {
   const [internalSessionId, setInternalSessionId] = useState<string>("");
   const [quantity, setQuantity] = useState(1);
-  const [availability, setAvailability] = useState<{
+  const [availabilityState, setAvailabilityState] = useState<{
+    sessionId: string;
     available: boolean;
     remaining: number;
   } | null>(null);
@@ -203,14 +208,23 @@ export function ProgramPurchaseSection({
   const selectedSession = controlledSessionId ?? internalSessionId;
   const setSelectedSession = onSessionChange ?? setInternalSessionId;
 
-  const { items } = useCart();
+  const { items, isLoading: isCartLoading } = useCart();
   const { isIdActive } = useProgramVisibility();
   const isProgramActive = isIdActive(programId);
 
+  // Only treat availability as resolved when it matches the currently selected session
+  const availability =
+    isSessionSelectedCheck(selectedSession) &&
+    availabilityState?.sessionId === selectedSession
+      ? availabilityState
+      : null;
+
   // Fetch availability when selected session changes
   useEffect(() => {
-    setAvailability(null);
-    if (!selectedSession || selectedSession.trim() === "") return;
+    if (!selectedSession || selectedSession.trim() === "") {
+      setIsCheckingAvailability(false);
+      return;
+    }
 
     let cancelled = false;
     const fetchAvailability = async () => {
@@ -218,7 +232,8 @@ export function ProgramPurchaseSection({
       const result = await checkSessionAvailability(selectedSession);
       if (cancelled) return;
       if (result.success) {
-        setAvailability({
+        setAvailabilityState({
+          sessionId: selectedSession,
           available: result.available!,
           remaining: result.remaining!,
         });
@@ -233,7 +248,7 @@ export function ProgramPurchaseSection({
 
   const hasSessions = sessions.length > 0;
   const allSessionsUnavailable = !hasSessions || sessions.every((s) => isSessionUnavailable(s));
-  const isSessionSelected = selectedSession && selectedSession.trim() !== "";
+  const isSessionSelected = isSessionSelectedCheck(selectedSession);
 
   // Calculate if the session is full considering cart items
   const currentInCart =
@@ -250,16 +265,18 @@ export function ProgramPurchaseSection({
     ? isSessionUnavailable(selectedSessionMeta)
     : false;
 
-  const isFull = Boolean(isSessionSelected && availability && maxQuantity <= 0);
+  const isAvailabilityResolved = !isCartLoading && !isCheckingAvailability && availability !== null;
+  const isFull = Boolean(isSessionSelected && isAvailabilityResolved && maxQuantity <= 0);
   const isDisabled =
     !isProgramActive ||
     !hasSessions ||
     !isSessionSelected ||
+    !isAvailabilityResolved ||
     isFull ||
     selectedSessionUnavailable ||
     allSessionsUnavailable;
 
-  const isQuantityDisabled = isDisabled || isCheckingAvailability || maxQuantity <= 0;
+  const isQuantityDisabled = isDisabled || maxQuantity <= 0;
   const purchaseBlockReason = getPurchaseBlockReason({
     isProgramActive,
     noSessions: allSessionsUnavailable,
@@ -306,10 +323,13 @@ export function ProgramPurchaseSection({
               onValueChange={setSelectedSession}
               disabled={!isProgramActive || !hasSessions || allSessionsUnavailable}
             >
-              <SelectTrigger className="w-full min-w-0 bg-gray-50 focus:ring-2 focus:ring-green-500 focus:border-green-500 focus:bg-white disabled:opacity-50 [&>span]:truncate">
+              <SelectTrigger className="h-11 sm:h-9 w-full min-w-0 touch-manipulation bg-gray-50 focus:ring-2 focus:ring-green-500 focus:border-green-500 focus:bg-white disabled:opacity-50 [&>span]:truncate">
                 <SelectValue placeholder={!isProgramActive ? "Program no longer available" : !hasSessions || allSessionsUnavailable ? "No sessions available" : "Choose your dates..."} />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent
+                collisionPadding={12}
+                className="max-w-[calc(100vw-2rem)]"
+              >
                 {sortSessionsAvailableFirst(sessions).map((session) => {
                   const isStarted = session.startDate
                     ? new Date() > new Date(session.startDate)
@@ -323,8 +343,8 @@ export function ProgramPurchaseSection({
                       disabled={unavailable}
                       className={
                         unavailable
-                          ? "text-gray-400 cursor-not-allowed data-[disabled]:pointer-events-auto data-[disabled]:cursor-not-allowed focus:bg-transparent focus:text-gray-400"
-                          : ""
+                          ? "py-2.5 sm:py-1.5 text-gray-400 cursor-not-allowed data-[disabled]:pointer-events-auto data-[disabled]:cursor-not-allowed focus:bg-transparent focus:text-gray-400"
+                          : "py-2.5 sm:py-1.5"
                       }
                     >
                       {session.name}
@@ -354,7 +374,7 @@ export function ProgramPurchaseSection({
         </div>
       </div>
 
-      {isSessionSelected && availability && (
+      {isSessionSelected && isAvailabilityResolved && availability && (
         <div
           className={`mb-5 p-4 rounded-xl border flex items-start gap-3 ${
             isFull

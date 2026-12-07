@@ -549,9 +549,18 @@ export function CheckoutClient() {
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: -20 }}
                   >
-                    <h2 className="text-xl font-bold text-gray-900 mb-6">
-                      Review Your Cart
-                    </h2>
+                    <div className="flex items-center justify-between gap-2 mb-5">
+                      <h2 className="text-lg sm:text-xl font-bold text-gray-900">
+                        Review Your Cart
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => router.push("/cart")}
+                        className="text-xs sm:text-sm font-medium text-gray-500 underline underline-offset-2 hover:text-gray-800 transition-colors cursor-pointer shrink-0"
+                      >
+                        Edit Cart
+                      </button>
+                    </div>
 
                     <div className="space-y-4 mb-6">
                       {items.map((item) => {
@@ -606,16 +615,7 @@ export function CheckoutClient() {
                       })}
                     </div>
 
-                    <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
-                      <Button
-                        variant="outline"
-                        onClick={() => router.push("/cart")}
-                        className="flex-1 border-green-600 text-green-700 enabled:hover:bg-green-50 enabled:hover:text-green-800"
-                      >
-                        <ArrowLeft className="mr-2 h-4 w-4" />
-                        Edit Cart
-                      </Button>
-
+                    <div className="flex items-center justify-end gap-3 pt-1">
                       {/* Check if all forms are complete */}
                       {items.length > 0 &&
                       formDataList.length ===
@@ -625,13 +625,13 @@ export function CheckoutClient() {
                           <Button
                             variant="outline"
                             onClick={() => setCurrentStep(1)}
-                            className="flex-1 border-orange-500 text-orange-600 enabled:hover:bg-orange-50 enabled:hover:text-orange-600"
+                            className="border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
                           >
-                            Edit Registration
+                            Edit Forms
                           </Button>
                           <Button
                             onClick={() => handleProceedToPayment(formDataList)}
-                            className="flex-1 bg-green-600 enabled:hover:bg-green-700 text-white cursor-pointer"
+                            className="flex-1 sm:flex-initial sm:min-w-[180px] bg-orange-500 enabled:hover:bg-orange-600 text-white font-semibold cursor-pointer"
                           >
                             Pay Now
                             <ArrowRight className="ml-2 h-4 w-4" />
@@ -640,7 +640,7 @@ export function CheckoutClient() {
                       ) : (
                         <Button
                           onClick={() => setCurrentStep(1)}
-                          className="flex-1 bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer"
+                          className="w-full sm:w-auto sm:min-w-[220px] bg-orange-500 enabled:hover:bg-orange-600 text-white font-semibold cursor-pointer"
                         >
                           Continue to Registration
                           <ArrowRight className="ml-2 h-4 w-4" />
@@ -823,7 +823,7 @@ export function CheckoutClient() {
                   )}
                   {displayedTax > 0 && (
                     <div className="flex justify-between text-sm">
-                      <span className="text-gray-600">Sales Tax (6%)</span>
+                      <span className="text-gray-600">Taxes &amp; Fees</span>
                       <span className="text-gray-800">
                         ${formatPrice(displayedTax)}
                       </span>

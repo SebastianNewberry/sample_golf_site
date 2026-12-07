@@ -1,14 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { ShoppingCart, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCart } from "@/app/components/cart/CartContext";
 import { checkSessionAvailability } from "@/app/actions/cart";
 import { cn } from "@/lib/utils";
-import {
-  CartButtonLabel,
-  type CartButtonStatus,
-} from "@/app/components/CartButtonLabel";
 
 interface AddToCartButtonProps {
   programId: string;
@@ -36,7 +34,8 @@ export function AddToCartButton({
   quantity = 1,
 }: AddToCartButtonProps) {
   const { addItem, items } = useCart();
-  const [status, setStatus] = useState<CartButtonStatus>("idle");
+  const [isAdding, setIsAdding] = useState(false);
+  const [showAdded, setShowAdded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const successTimer = useRef<number | null>(null);
   const errorTimer = useRef<number | null>(null);
@@ -55,9 +54,10 @@ export function AddToCartButton({
   };
 
   const handleAddToCart = async () => {
-    if (disabled || status !== "idle") return;
+    if (disabled || isAdding) return;
     setError(null);
-    setStatus("adding");
+    setShowAdded(false);
+    setIsAdding(true);
 
     const addQuantity = Math.max(1, Math.floor(quantity));
 
@@ -69,7 +69,7 @@ export function AddToCartButton({
       const availability = await checkSessionAvailability(programSessionId);
 
       if (!availability.success) {
-        setStatus("idle");
+        setIsAdding(false);
         showError("Failed to check availability");
         return;
       }
@@ -78,7 +78,7 @@ export function AddToCartButton({
       const maxCanAdd = (remaining ?? 0) - inCartQuantity;
 
       if (!available || maxCanAdd <= 0 || addQuantity > maxCanAdd) {
-        setStatus("idle");
+        setIsAdding(false);
         showError(
           maxCanAdd <= 0
             ? "No more spots available"
@@ -96,12 +96,13 @@ export function AddToCartButton({
       quantity: addQuantity,
     });
 
+    setIsAdding(false);
+
     if (result.success) {
-      setStatus("success");
+      setShowAdded(true);
       if (successTimer.current) window.clearTimeout(successTimer.current);
-      successTimer.current = window.setTimeout(() => setStatus("idle"), 1000);
+      successTimer.current = window.setTimeout(() => setShowAdded(false), 3000);
     } else {
-      setStatus("idle");
       showError(result.error || "Failed to add");
     }
   };
@@ -110,18 +111,29 @@ export function AddToCartButton({
     <div className="flex flex-col w-full">
       <Button
         onClick={handleAddToCart}
-        disabled={disabled}
-        aria-busy={status === "adding"}
+        disabled={disabled || isAdding}
+        aria-busy={isAdding}
         className={cn(
           variant === "default" && "bg-orange-500 enabled:hover:bg-orange-600",
-          status !== "idle" && "cursor-default",
           className,
+          isAdding && "opacity-60 cursor-not-allowed",
         )}
         variant={variant}
         size={size}
       >
-        <CartButtonLabel status={status} idleLabel={children || "Add to Cart"} />
+        <ShoppingCart className="mr-2 h-4 w-4" />
+        {children || "Add to Cart"}
       </Button>
+      {showAdded && (
+        <div className="mt-2 flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
+          <Check className="h-3.5 w-3.5 shrink-0" />
+          <span>Added to cart</span>
+          <span className="text-gray-300">·</span>
+          <Link href="/cart" className="underline underline-offset-2 hover:text-green-800">
+            View cart
+          </Link>
+        </div>
+      )}
       {error && (
         <p className="text-red-500 text-xs mt-1 text-center font-medium animate-in fade-in slide-in-from-top-1">
           {error}

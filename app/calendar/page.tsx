@@ -304,7 +304,7 @@ export default async function CalendarPage() {
       <div className="container mx-auto px-4 py-8">
         <div className="max-w-6xl mx-auto">
           <div className="mb-8">
-            <h1 className="text-4xl font-bold text-gray-800 mb-2">
+            <h1 className="text-[clamp(1.35rem,5.5vw,2.25rem)] font-bold text-gray-800 mb-2">
               Program Schedule Calendar
             </h1>
             <p className="text-gray-600">

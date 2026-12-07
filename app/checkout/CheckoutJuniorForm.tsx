@@ -579,50 +579,36 @@ export function CheckoutJuniorForm({
         </div>
 
         {/* Navigation Buttons */}
-        <div className="flex flex-col gap-3 pt-4">
-          <div className="flex flex-col-reverse sm:flex-row gap-3 sm:gap-4">
+        <div className="flex flex-col gap-3 pt-4 border-t border-gray-100">
+          <div className="flex items-center justify-between gap-3">
             <Button
               type="button"
               variant="outline"
               onClick={onBack}
               disabled={isProcessing}
-              className="w-full sm:flex-1 border-green-600 text-green-700 enabled:hover:bg-green-50 enabled:hover:text-green-800 cursor-pointer"
+              className="shrink-0 border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
             >
-              <ArrowLeft className="mr-2 h-4 w-4" />
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
               Back
             </Button>
             <Button
               type="submit"
               disabled={isProcessing}
-              className="w-full sm:flex-1 bg-green-700 enabled:hover:bg-green-800 text-white cursor-pointer"
+              className="flex-1 sm:flex-initial sm:min-w-[190px] bg-orange-500 enabled:hover:bg-orange-600 text-white font-semibold cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed"
             >
-              {isProcessing ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Processing...
-                </>
-              ) : isLast ? (
-                <>
-                  Continue to Payment
-                  <ArrowRight className="ml-2 h-4 w-4" />
-                </>
-              ) : (
-                <>
-                  Next Registration
-                  <ArrowRight className="ml-2 h-4 w-4" />
-                </>
-              )}
+              {isLast ? "Continue to Payment" : "Next Registration"}
+              <ArrowRight className="ml-1.5 h-4 w-4" />
             </Button>
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={onGoToCart}
-            className="w-full text-green-700 hover:text-green-800 hover:bg-green-50 mt-1 enabled:hover:text-green-800"
-          >
-            Back to Review Cart
-          </Button>
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={onGoToCart}
+              className="text-xs text-gray-500 underline underline-offset-2 hover:text-gray-800 transition-colors cursor-pointer"
+            >
+              Back to Review Cart
+            </button>
+          </div>
         </div>
       </form>
     </Form>

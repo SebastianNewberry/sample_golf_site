@@ -28,7 +28,7 @@ export function ProgramSidebarHeader({
 
   return (
     <div className="mb-4 flex items-center justify-between gap-2">
-      <h1 className="min-w-0 flex-1 text-2xl font-bold leading-tight text-gray-800">
+      <h1 className="min-w-0 flex-1 text-[clamp(0.95rem,3.8vw,1.5rem)] font-bold leading-tight text-gray-800 whitespace-nowrap truncate lg:text-2xl lg:whitespace-normal lg:overflow-visible">
         {title}
       </h1>
       {interactive ? (

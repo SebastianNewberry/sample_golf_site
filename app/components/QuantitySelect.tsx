@@ -48,17 +48,18 @@ export function QuantitySelect({
         aria-label="Quantity"
         className={cn(
           triggerStyles,
+          "touch-manipulation",
           inline
-            ? "h-9 w-24 shrink-0 px-3 text-sm"
-            : "w-full",
+            ? "h-11 sm:h-9 w-24 shrink-0 px-3 text-sm"
+            : "h-11 sm:h-9 w-full",
           className,
         )}
       >
         <SelectValue placeholder={inline ? "Qty" : "Select quantity..."} />
       </SelectTrigger>
-      <SelectContent className="max-h-60">
+      <SelectContent collisionPadding={12} className="max-h-60">
         {options.map((n) => (
-          <SelectItem key={n} value={String(n)}>
+          <SelectItem key={n} value={String(n)} className="py-2.5 sm:py-1.5">
             {inline ? n : `${n} ${n === 1 ? "spot" : "spots"}`}
           </SelectItem>
         ))}

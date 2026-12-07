@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useState, useRef } from "react";
+import React, { useCallback, useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
@@ -12,6 +12,7 @@ import aboutOurJuniorPrograms from "@/public/junior_programs.webp";
 import pgaMember from "@/public/adult_private_instruction.webp";
 import usKidsGolfCertified from "@/public/us_kids_golf.webp";
 import { CartIcon } from "./cart/CartIcon";
+import { useCart } from "./cart/CartContext";
 import { useNavHoverMenu } from "@/lib/use-nav-hover-menu";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
 
@@ -99,9 +100,70 @@ const tapProps = {
 export default function Navigation() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const [mobileNavHidden, setMobileNavHidden] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const lastScrollYRef = useRef(0);
+  const prevCartTriggerRef = useRef<number | null>(null);
+  const { cartAnimationTrigger } = useCart();
   const [desktopMenu, setDesktopMenu] = useState<"junior" | "adult" | null>(
     null,
   );
+
+  // Reveal mobile navbar on route change or when hamburger menu opens
+  useEffect(() => {
+    setMobileNavHidden(false);
+  }, [pathname, open]);
+
+  // Reveal mobile navbar whenever an item is added to the cart
+  useEffect(() => {
+    if (prevCartTriggerRef.current === null) {
+      prevCartTriggerRef.current = cartAnimationTrigger;
+      return;
+    }
+    if (cartAnimationTrigger > prevCartTriggerRef.current) {
+      setMobileNavHidden(false);
+    }
+    prevCartTriggerRef.current = cartAnimationTrigger;
+  }, [cartAnimationTrigger]);
+
+  // Smart mobile sticky navbar: hide on scroll down, reveal on scroll up
+  useEffect(() => {
+    lastScrollYRef.current = window.scrollY;
+    setIsScrolled(window.scrollY > 8);
+
+    const handleScroll = () => {
+      const currentY = Math.max(0, window.scrollY);
+      setIsScrolled(currentY > 8);
+
+      if (open || currentY <= 16) {
+        setMobileNavHidden(false);
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      // Ignore iOS bottom rubber-band bounce
+      const atBottom =
+        window.innerHeight + currentY >=
+        document.documentElement.scrollHeight - 8;
+      if (atBottom) {
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      const delta = currentY - lastScrollYRef.current;
+      if (Math.abs(delta) < 12) return;
+
+      if (delta > 0 && currentY > 72) {
+        setMobileNavHidden(true);
+      } else if (delta < 0) {
+        setMobileNavHidden(false);
+      }
+      lastScrollYRef.current = currentY;
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, [open]);
   const { isHrefActive, firstActiveHref } = useProgramVisibility();
   const visibleAdultPrograms = adultPrograms.filter((program) =>
     isHrefActive(program.href),
@@ -175,10 +237,14 @@ export default function Navigation() {
   const isGiftCardsActive = pathname === "/gift-cards";
 
   return (
-    <nav className="relative z-50 w-full border-b border-gray-300 bg-gray-200 py-3">
+    <nav
+      className={`sticky top-0 z-50 w-full border-b border-gray-300 bg-gray-200/95 backdrop-blur-sm py-1.5 transition-transform duration-200 ease-out xl:relative xl:translate-y-0 xl:bg-gray-200 xl:py-3 ${
+        mobileNavHidden ? "-translate-y-full" : "translate-y-0"
+      } ${isScrolled ? "shadow-md xl:shadow-none" : ""}`}
+    >
       <div className="container mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Fixed-height bar so mobile height matches menu open vs closed */}
-        <div className="flex h-16 min-h-16 shrink-0 items-center justify-between">
+        {/* Compact height on mobile, standard height on desktop */}
+        <div className="flex h-12 min-h-12 shrink-0 items-center justify-between xl:h-16 xl:min-h-16">
           {/* Logo */}
           <div className="flex w-full items-center justify-between gap-3 xl:w-auto">
             <Link
@@ -188,20 +254,23 @@ export default function Navigation() {
               <Image
                 src={logo}
                 alt="Toski Golf Academy"
-                className="h-10 w-auto max-h-10 max-w-[150px] object-contain object-left sm:h-11 sm:max-h-11 sm:max-w-[166px] xl:h-12 xl:max-h-12 xl:max-w-[176px]"
-                sizes="(max-width: 639px) 150px, (max-width: 1279px) 166px, 176px"
+                className="h-9 w-auto max-h-9 max-w-[138px] object-contain object-left sm:h-10 sm:max-h-10 sm:max-w-[155px] xl:h-12 xl:max-h-12 xl:max-w-[176px]"
+                sizes="(max-width: 639px) 138px, (max-width: 1279px) 155px, 176px"
                 priority
               />
             </Link>
-            <motion.button
-              aria-label="Toggle menu"
-              type="button"
-              className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md border hover:bg-gray-300 xl:hidden"
-              onClick={() => setOpen((s) => !s)}
-              whileTap={{ scale: 0.92 }}
-            >
-              {open ? <X size={18} /> : <Menu size={18} />}
-            </motion.button>
+            <div className="flex items-center gap-2 xl:hidden">
+              <CartIcon disablePopup onNavigate={() => setOpen(false)} />
+              <motion.button
+                aria-label="Toggle menu"
+                type="button"
+                className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md border hover:bg-gray-300"
+                onClick={() => setOpen((s) => !s)}
+                whileTap={{ scale: 0.92 }}
+              >
+                {open ? <X size={18} /> : <Menu size={18} />}
+              </motion.button>
+            </div>
           </div>
 
           {/* Desktop Navigation */}
@@ -499,7 +568,7 @@ export default function Navigation() {
               initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, transition: { duration: 0 } }}
-              className="border-t border-gray-300 py-2 xl:hidden"
+              className="max-h-[calc(100svh-4rem)] overflow-y-auto border-t border-gray-300 py-2 xl:hidden"
             >
               {visibleJuniorProgramLinks.length > 0 && (
               <details ref={juniorDetailsRef} className="group px-3">
@@ -726,9 +795,6 @@ export default function Navigation() {
               </Link>
 
               <div className="flex items-center gap-2 px-3 pt-2">
-                <div className="flex-shrink-0">
-                  <CartIcon />
-                </div>
                 <div className="flex flex-col items-start">
                   <span className="text-xs font-bold text-orange-600">
                     Contact Us

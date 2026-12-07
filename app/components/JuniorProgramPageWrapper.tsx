@@ -41,31 +41,31 @@ export function JuniorProgramPageWrapper({
   children,
   initialSessionId,
 }: JuniorProgramPageWrapperProps) {
+  const isSessionUnavailable = (session: SessionWithEnrollment) => {
+    const schedule = session.schedule ? parseSchedule(session.schedule) : null;
+    const startDate = schedule && schedule.length > 0 ? new Date(schedule[0].date) : null;
+    const isStarted = startDate ? new Date() > startDate : false;
+    return isStarted || (session.isBooked ?? false);
+  };
+
   // Separate state for Accordion expansion and Purchase selection
   const [expandedSessionId, setExpandedSessionId] = useState<string>(
     initialSessionId || "",
   );
-  const [purchaseSessionId, setPurchaseSessionId] = useState<string>(
-    initialSessionId || "",
-  );
+  const [purchaseSessionId, setPurchaseSessionId] = useState<string>(() => {
+    if (!initialSessionId) return "";
+    const session = sessions.find((s) => s.id === initialSessionId);
+    if (!session || isSessionUnavailable(session)) return "";
+    return initialSessionId;
+  });
   const { showNav, toggleNav } = useProgramSidebarNav();
 
-  // Initialize checks on mount/updates if initialSessionId is provided
+  // Keep purchase selection synced if initialSessionId or sessions update
   useEffect(() => {
     if (initialSessionId) {
       const session = sessions.find((s) => s.id === initialSessionId);
-      if (session) {
-        const schedule = session.schedule
-          ? parseSchedule(session.schedule)
-          : null;
-        const startDate =
-          schedule && schedule.length > 0 ? new Date(schedule[0].date) : null;
-        const isStarted = startDate ? new Date() > startDate : false;
-        const isUnavailable = isStarted || (session.isBooked ?? false);
-
-        if (isUnavailable) {
-          setPurchaseSessionId(""); // Don't select if unavailable
-        }
+      if (session && isSessionUnavailable(session)) {
+        setPurchaseSessionId("");
       }
     }
   }, [initialSessionId, sessions]);
@@ -95,17 +95,17 @@ export function JuniorProgramPageWrapper({
 
   const handlePurchaseChange = (val: string) => {
     setPurchaseSessionId(val);
-    setExpandedSessionId(val); // Sync accordion expansion
+    // Only auto-expand the sidebar accordion on desktop where it sits side-by-side.
+    // On mobile, expanding it above the viewport pushes the dropdowns off-screen.
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(min-width: 1024px)").matches
+    ) {
+      setExpandedSessionId(val);
+    }
   };
 
   const isRenderFunction = typeof children === "function";
-
-  const isSessionUnavailable = (session: SessionWithEnrollment) => {
-    const schedule = session.schedule ? parseSchedule(session.schedule) : null;
-    const startDate = schedule && schedule.length > 0 ? new Date(schedule[0].date) : null;
-    const isStarted = startDate ? new Date() > startDate : false;
-    return isStarted || (session.isBooked ?? false);
-  };
 
   const sortedSessions = [...sessions].sort((a, b) => {
     const aUnavailable = isSessionUnavailable(a);

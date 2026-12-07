@@ -8,7 +8,13 @@ import { useCart } from "./CartContext";
 import { motion } from "motion/react";
 import { CartPopup } from "./CartPopup";
 
-export function CartIcon() {
+interface CartIconProps {
+  /** When true, clicking always navigates straight to /cart with no hover/tap preview popup. */
+  disablePopup?: boolean;
+  onNavigate?: () => void;
+}
+
+export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
   const { itemCount, isLoading, cartAnimationTrigger } = useCart();
   const [isHovered, setIsHovered] = useState(false);
   const [isMobileTapped, setIsMobileTapped] = useState(false);
@@ -57,15 +63,17 @@ export function CartIcon() {
     }
     if (cartAnimationTrigger > prevTriggerRef.current) {
       setIsShaking(true);
-      setAutoShow(true);
+      if (!disablePopup) {
+        setAutoShow(true);
 
-      if (autoShowTimeoutRef.current) clearTimeout(autoShowTimeoutRef.current);
-      autoShowTimeoutRef.current = setTimeout(() => {
-        setAutoShow(false);
-      }, 4000);
+        if (autoShowTimeoutRef.current) clearTimeout(autoShowTimeoutRef.current);
+        autoShowTimeoutRef.current = setTimeout(() => {
+          setAutoShow(false);
+        }, 4000);
+      }
     }
     prevTriggerRef.current = cartAnimationTrigger;
-  }, [cartAnimationTrigger]);
+  }, [cartAnimationTrigger, disablePopup]);
 
   // If user hovers while autoShow is active, clear autoShow to let hover take over
   useEffect(() => {
@@ -82,17 +90,19 @@ export function CartIcon() {
     };
   }, []);
 
-  const isOpen = !isCartPage && (isHovered || isMobileTapped || autoShow);
+  const isOpen =
+    !disablePopup && !isCartPage && (isHovered || isMobileTapped || autoShow);
 
   return (
     <div
       ref={containerRef}
       className="relative z-50"
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onMouseEnter={disablePopup ? undefined : () => setIsHovered(true)}
+      onMouseLeave={disablePopup ? undefined : () => setIsHovered(false)}
     >
       <Link
         href="/cart"
+        onClick={onNavigate}
         className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-gray-300"
         aria-label={
           itemCount > 0 ? `Shopping cart (${itemCount})` : "Shopping cart"
@@ -120,16 +130,18 @@ export function CartIcon() {
         )}
       </Link>
 
-      {/* Cart Popup - absolute, anchored to right edge */}
-      <div className="absolute top-full left-0 z-50 pt-2 md:left-1/2 md:-translate-x-1/2">
-        <CartPopup
-          isOpen={isOpen}
-          setIsOpen={(open) => {
-            setIsHovered(open);
-            if (!open) setIsMobileTapped(false);
-          }}
-        />
-      </div>
+      {/* Cart Popup - desktop only */}
+      {!disablePopup && (
+        <div className="absolute top-full left-0 z-50 pt-2 md:left-1/2 md:-translate-x-1/2">
+          <CartPopup
+            isOpen={isOpen}
+            setIsOpen={(open) => {
+              setIsHovered(open);
+              if (!open) setIsMobileTapped(false);
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

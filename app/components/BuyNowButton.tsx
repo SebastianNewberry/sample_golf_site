@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Loader2, CreditCard } from "lucide-react";
+import { CreditCard } from "lucide-react";
 import { addToCart, checkSessionAvailability } from "@/app/actions/cart";
 import { useCart } from "@/app/components/cart/CartContext";
 
@@ -81,7 +81,7 @@ export function BuyNowButton({
 
       if (result.success) {
         await refreshCart();
-        router.push("/checkout");
+        router.push("/cart");
       } else {
         console.error("Failed to add to cart:", result.error);
         alert("Failed to proceed to checkout. Please try again.");
@@ -102,17 +102,8 @@ export function BuyNowButton({
       size={size}
       variant="default"
     >
-      {isLoading ? (
-        <>
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          Processing...
-        </>
-      ) : (
-        <>
-          <CreditCard className="mr-2 h-4 w-4" />
-          {children || "BUY NOW"}
-        </>
-      )}
+      <CreditCard className="mr-2 h-4 w-4" />
+      {children || "BUY NOW"}
     </Button>
   );
 }
