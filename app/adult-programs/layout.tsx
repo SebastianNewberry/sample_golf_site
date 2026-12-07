@@ -4,6 +4,8 @@ import {
   programSectionWrapper,
 } from "@/app/components/program-page-layout";
 
+export const dynamic = "force-dynamic";
+
 export default function AdultProgramsLayout({
   children,
 }: {

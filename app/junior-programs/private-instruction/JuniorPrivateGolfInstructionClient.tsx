@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { useWarmProgramCatalog } from "@/app/components/ProgramCatalogContext";
 import {
   CheckCircle2,
   Phone,
@@ -15,7 +14,6 @@ import {
   programCardImageContainer,
   programCardImageFrameJuniorPrivate,
   programPageContent,
-  programPageReveal,
 } from "@/app/components/program-page-layout";
 import { useRouter } from "next/navigation";
 import { useCart } from "@/app/components/cart/CartContext";
@@ -50,17 +48,12 @@ import {
 interface JuniorPrivateGolfInstructionClientProps {
   program: any;
   initialAvailableSlots: any[];
-  slotsLoading?: boolean;
-  reveal?: boolean;
 }
 
 export function JuniorPrivateGolfInstructionClient({
   program,
   initialAvailableSlots,
-  slotsLoading = false,
-  reveal = false,
 }: JuniorPrivateGolfInstructionClientProps) {
-  useWarmProgramCatalog();
   const router = useRouter();
   const { addItem, isAddingToCart, refreshCart } = useCart();
 
@@ -149,7 +142,7 @@ export function JuniorPrivateGolfInstructionClient({
       });
   }, [initialAvailableSlots]);
 
-  const noOpenTimes = !slotsLoading && availableSlots.length === 0;
+  const noOpenTimes = availableSlots.length === 0;
 
   // Parse DB Pricing Options
   const pricingOptions = useMemo(() => {
@@ -353,30 +346,27 @@ export function JuniorPrivateGolfInstructionClient({
   }) => {
     if (!isProgramActive) return PROGRAM_NO_LONGER_AVAILABLE;
     if (noOpenTimes) return NO_SESSIONS_AVAILABLE;
-    if (!slotsLoading) {
-      const durationMin = Number(pkg.durationMinutes) || 60;
-      const needed = Number(pkg.sessionCount) || 1;
-      const bookable = countBookablePrivateSessions(
-        availableSlots,
-        durationMin,
-        cartSlots,
-      );
-      if (bookable < needed) return NOT_ENOUGH_TIMES_AVAILABLE;
-    }
+    const durationMin = Number(pkg.durationMinutes) || 60;
+    const needed = Number(pkg.sessionCount) || 1;
+    const bookable = countBookablePrivateSessions(
+      availableSlots,
+      durationMin,
+      cartSlots,
+    );
+    if (bookable < needed) return NOT_ENOUGH_TIMES_AVAILABLE;
     return null;
   };
 
   const selectedBookableCount = useMemo(() => {
-    if (slotsLoading) return maxSlots;
     return countBookablePrivateSessions(
       availableSlots,
       selectedDurationMinutes,
       cartSlots,
     );
-  }, [slotsLoading, maxSlots, availableSlots, selectedDurationMinutes, cartSlots]);
+  }, [availableSlots, selectedDurationMinutes, cartSlots]);
 
   const hasEnoughTimesForSelected =
-    !selectedDuration || slotsLoading || selectedBookableCount >= maxSlots;
+    !selectedDuration || selectedBookableCount >= maxSlots;
 
   const calendarBlockReason = !isProgramActive
     ? PROGRAM_NO_LONGER_AVAILABLE
@@ -423,7 +413,7 @@ export function JuniorPrivateGolfInstructionClient({
       />
 
       {/* Main Content Grid - Centered */}
-      <div className={reveal ? programPageReveal : programPageContent}>
+      <div className={programPageContent}>
         <div className="grid lg:grid-cols-13 gap-6">
           {/* Left Sidebar - Program Links + Calendar */}
           <div className="lg:col-span-3 space-y-2">

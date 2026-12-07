@@ -167,6 +167,125 @@ function enrollmentCountFrom(value: unknown): number {
 }
 
 /**
+ * Fresh per-program data for SSR program pages (sessions, enrollment counts,
+ * series slot enrollment, and parsed pricing options).
+ */
+export async function getProgramPageData(
+  programId: string,
+): Promise<ProgramCatalogRecord | null> {
+  const [programRow, rawSessions] = await Promise.all([
+    getProgramById(programId),
+    getProgramSessions(programId),
+  ]);
+
+  if (!programRow) return null;
+
+  const sessionIds = rawSessions.map((s) => s.id);
+  const isJunior = programRow.type === "junior";
+  const isSeries = programRow.schedulingType === "series";
+
+  const [enrollmentRows, slotRows] = await Promise.all([
+    sessionIds.length > 0
+      ? isJunior
+        ? db
+            .select({
+              sessionId: juniorProgramRegistration.programSessionId,
+              enrollmentCount: count(),
+            })
+            .from(juniorProgramRegistration)
+            .where(
+              and(
+                inArray(juniorProgramRegistration.programSessionId, sessionIds),
+                eq(juniorProgramRegistration.paymentStatus, "paid"),
+              ),
+            )
+            .groupBy(juniorProgramRegistration.programSessionId)
+        : db
+            .select({
+              sessionId: adultRegistration.programSessionId,
+              enrollmentCount: count(),
+            })
+            .from(adultRegistration)
+            .where(
+              and(
+                inArray(adultRegistration.programSessionId, sessionIds),
+                eq(adultRegistration.paymentStatus, "paid"),
+              ),
+            )
+            .groupBy(adultRegistration.programSessionId)
+      : Promise.resolve([]),
+    isSeries && sessionIds.length > 0
+      ? db
+          .select({
+            programSessionId: seriesSlotEnrollment.programSessionId,
+            slotDate: seriesSlotEnrollment.slotDate,
+            slotStartTime: seriesSlotEnrollment.slotStartTime,
+            slotEndTime: seriesSlotEnrollment.slotEndTime,
+            enrolledCount: count(seriesSlotEnrollment.id),
+          })
+          .from(seriesSlotEnrollment)
+          .where(
+            and(
+              inArray(seriesSlotEnrollment.programSessionId, sessionIds),
+              eq(seriesSlotEnrollment.status, "confirmed"),
+            ),
+          )
+          .groupBy(
+            seriesSlotEnrollment.programSessionId,
+            seriesSlotEnrollment.slotDate,
+            seriesSlotEnrollment.slotStartTime,
+            seriesSlotEnrollment.slotEndTime,
+          )
+      : Promise.resolve([]),
+  ]);
+
+  const enrollmentBySession = new Map<string, number>();
+  for (const row of enrollmentRows) {
+    if (!row.sessionId) continue;
+    enrollmentBySession.set(
+      row.sessionId,
+      enrollmentCountFrom(row.enrollmentCount),
+    );
+  }
+
+  const sessions: ProgramCatalogRecord["sessions"] = rawSessions.map(
+    (session) => {
+      const enrollmentCount = enrollmentBySession.get(session.id) ?? 0;
+      return {
+        ...session,
+        enrollmentCount,
+        spotsRemaining: session.capacity - enrollmentCount,
+        isBooked: enrollmentCount >= session.capacity,
+      };
+    },
+  );
+
+  const slotEnrollment: ProgramCatalogRecord["slotEnrollment"] = {};
+  if (isSeries) {
+    for (const session of sessions) {
+      slotEnrollment[session.id] = [];
+    }
+    for (const row of slotRows) {
+      const existing = slotEnrollment[row.programSessionId] ?? [];
+      existing.push({
+        slotDate: row.slotDate,
+        slotStartTime: row.slotStartTime,
+        slotEndTime: row.slotEndTime,
+        enrolledCount: enrollmentCountFrom(row.enrolledCount),
+      });
+      slotEnrollment[row.programSessionId] = existing;
+    }
+  }
+
+  return {
+    program: programRow,
+    sessions,
+    slotEnrollment,
+    pricingOptions: parsePricingOptions(programRow.pricingOptions),
+  };
+}
+
+/**
  * Everything a program page needs except private-instruction open times.
  * Those stay on the private pages, which load instructor availability themselves.
  */

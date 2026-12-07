@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -27,6 +27,34 @@ type IndicatorRect = { top: number; height: number };
  * mount slide the bar from where it previously was instead of snapping.
  */
 const lastIndicatorRect = new Map<string, IndicatorRect>();
+
+function SidebarLinkRow({
+  label,
+  isActive,
+  compact,
+}: {
+  label: string;
+  isActive: boolean;
+  compact?: boolean;
+}) {
+  const { pending } = useLinkStatus();
+
+  return (
+    <span
+      className={cn(
+        "block px-4 text-sm transition-colors",
+        compact ? "py-2.5" : "py-3",
+        pending
+          ? "bg-orange-50/80 font-medium text-gray-500"
+          : isActive
+            ? "bg-white font-bold text-gray-800 hover:bg-gray-50"
+            : "bg-white font-medium text-gray-700 hover:bg-gray-50",
+      )}
+    >
+      {label}
+    </span>
+  );
+}
 
 function ProgramNavLinks({
   variant,
@@ -103,15 +131,13 @@ function ProgramNavLinks({
               itemRefs.current[index] = node;
             }}
             onClick={onLinkClick}
-            className={cn(
-              "relative block bg-white px-4 text-sm transition-colors hover:bg-gray-50",
-              compact ? "py-2.5" : "py-3",
-              isActive
-                ? "font-bold text-gray-800"
-                : "font-medium text-gray-700",
-            )}
+            className="relative block"
           >
-            {link.label}
+            <SidebarLinkRow
+              label={link.label}
+              isActive={isActive}
+              compact={compact}
+            />
           </Link>
         );
       })}
