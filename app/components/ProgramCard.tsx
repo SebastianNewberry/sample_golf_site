@@ -61,7 +61,7 @@ export function ProgramCard({
     imageFit === "contain" ? "object-contain" : "object-cover";
 
   return (
-    <div className="bg-white rounded-xl shadow-lg overflow-hidden">
+    <div className="bg-white rounded-xl shadow-lg overflow-hidden w-full min-w-0">
       {/* Image */}
       <div className={programCardImageContainer}>
         <div className={imageFrame}>
@@ -79,7 +79,7 @@ export function ProgramCard({
       </div>
 
       {/* Description and Price below image */}
-      <div className="p-6">
+      <div className="p-5 sm:p-6 min-w-0">
         <ProgramPageTitle
           variant={registrationType}
           fallback={title}

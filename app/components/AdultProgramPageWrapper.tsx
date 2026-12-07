@@ -117,7 +117,7 @@ export function AdultProgramPageWrapper({
   return (
     <>
       {/* Left Sidebar - Program Links + Calendar */}
-      <div className="lg:col-span-3 space-y-2">
+      <div className="lg:col-span-3 min-w-0 space-y-2">
         <ProgramSidebarHeader
           title={programName}
           showNav={showNav}
@@ -216,7 +216,7 @@ export function AdultProgramPageWrapper({
       </div>
 
       {/* Main Content */}
-      <div className="lg:col-span-6">
+      <div className="lg:col-span-6 min-w-0">
         {isRenderFunction
           ? (children as (props: RenderProps) => ReactElement)({
             selectedSessionId: purchaseSessionId,

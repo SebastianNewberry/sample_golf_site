@@ -105,42 +105,44 @@ function CompactMobileSessionSchedule({
   const sessionCount = mergedEntries.length;
 
   return (
-    <div className="lg:hidden mb-4 rounded-lg border border-green-200/80 bg-green-50/40 px-3 py-2.5">
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-green-800">
+    <div className="lg:hidden mb-4 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-gray-200 bg-gray-50/80 px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-gray-200/70">
+        <div className="flex items-center gap-1.5 min-w-0">
           <Calendar className="h-3.5 w-3.5 text-green-700 shrink-0" />
-          <span>Session Schedule</span>
+          <span className="text-xs font-semibold text-gray-800 truncate">
+            Session Schedule
+          </span>
         </div>
-        <span className="text-[11px] font-medium text-green-700 bg-green-100/80 px-1.5 py-0.5 rounded">
+        <span className="text-[11px] font-medium text-gray-500 shrink-0">
           {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
         </span>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-1.5 min-w-0">
         {groups.map((group, idx) => {
           const dayLabel = group.dates.length > 1 ? `${group.day}s` : group.day;
+          const formattedDates = group.dates
+            .map((d) =>
+              d.toLocaleDateString("en-US", {
+                month: "short",
+                day: "numeric",
+                timeZone: "America/New_York",
+              }),
+            )
+            .join(", ");
+
           return (
-            <div
-              key={idx}
-              className="border-l-2 border-green-400 pl-2 space-y-1"
-            >
-              <p className="text-xs font-semibold text-gray-800 leading-tight">
-                {dayLabel} · {group.timeRange}
+            <div key={idx} className="min-w-0">
+              <p className="text-xs font-medium text-gray-800 leading-snug break-words">
+                {dayLabel}
+                <span className="text-gray-500 font-normal">
+                  {" "}
+                  · {group.timeRange}
+                </span>
               </p>
-              <div className="flex flex-wrap gap-1">
-                {group.dates.map((d, dIdx) => (
-                  <span
-                    key={dIdx}
-                    className="inline-flex items-center rounded bg-white border border-green-200 px-1.5 py-0.5 text-[11px] font-medium text-green-800 leading-none"
-                  >
-                    {d.toLocaleDateString("en-US", {
-                      month: "short",
-                      day: "numeric",
-                      timeZone: "America/New_York",
-                    })}
-                  </span>
-                ))}
-              </div>
+              <p className="text-[11px] text-gray-600 leading-relaxed break-words">
+                {formattedDates}
+              </p>
             </div>
           );
         })}
@@ -293,8 +295,8 @@ export function ProgramPurchaseSection({
           />
         )}
 
-      <div className="mb-5">
-        <div className="flex items-start gap-2">
+      <div className="mb-5 w-full min-w-0">
+        <div className="flex items-start gap-2 w-full min-w-0">
           <div className="min-w-0 flex-1">
             <label className="block text-sm font-semibold text-gray-700 mb-2">
               Select Session:
@@ -304,7 +306,7 @@ export function ProgramPurchaseSection({
               onValueChange={setSelectedSession}
               disabled={!isProgramActive || !hasSessions || allSessionsUnavailable}
             >
-              <SelectTrigger className="w-full bg-gray-50 focus:ring-2 focus:ring-green-500 focus:border-green-500 focus:bg-white disabled:opacity-50">
+              <SelectTrigger className="w-full min-w-0 bg-gray-50 focus:ring-2 focus:ring-green-500 focus:border-green-500 focus:bg-white disabled:opacity-50 [&>span]:truncate">
                 <SelectValue placeholder={!isProgramActive ? "Program no longer available" : !hasSessions || allSessionsUnavailable ? "No sessions available" : "Choose your dates..."} />
               </SelectTrigger>
               <SelectContent>

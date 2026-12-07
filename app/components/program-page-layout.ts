@@ -25,7 +25,7 @@ export const programPageGrid =
 
 /** Inner client wrapper — must span full width of programPageContent when centered. */
 export const programPageClientGrid =
-  "w-full min-w-0 lg:col-span-13 grid lg:grid-cols-13 gap-6";
+  "w-full min-w-0 lg:col-span-13 grid grid-cols-1 lg:grid-cols-13 gap-6";
 
 export const programPageGridCell = "w-full min-w-0";
 
