@@ -71,13 +71,16 @@ export function usePrivateInstructionSlots(type: Audience) {
     setLoading(true);
     loadSlots(type)
       .then((nextSlots) => {
-        if (!cancelled) setSlots(nextSlots);
+        if (!cancelled) {
+          setSlots(nextSlots);
+          setLoading(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setSlots([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setSlots([]);
+          setLoading(false);
+        }
       });
 
     return () => {

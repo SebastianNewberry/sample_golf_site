@@ -14,15 +14,29 @@ import { AdultPrivateGolfInstructionClient } from "./AdultPrivateGolfInstruction
 const PROGRAM_ID = "f89b62ee-ffda-421d-a525-8bd2a580f24e";
 
 export default function AdultPrivateGolfInstruction() {
-  const { status, getProgram, ensureLoaded } = useProgramCatalog();
+  const { status, error, getProgram, ensureLoaded } = useProgramCatalog();
   const { slots, loading } = usePrivateInstructionSlots("adult");
-  const revealOnReady = useRef(status !== "ready");
+  const isReady = status === "ready" && !loading;
+  const revealOnReady = useRef(!isReady);
 
   useEffect(() => {
     ensureLoaded();
   }, [ensureLoaded]);
 
-  if (status !== "ready") {
+  if (status === "error") {
+    return (
+      <div className={programPageContent}>
+        <p className="py-16 text-center text-sm text-red-600">
+          {error ?? "Could not load programs."}{" "}
+          <button type="button" className="underline" onClick={ensureLoaded}>
+            Try again
+          </button>
+        </p>
+      </div>
+    );
+  }
+
+  if (!isReady) {
     return <PrivateInstructionSkeleton layout="adult" />;
   }
 
