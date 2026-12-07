@@ -165,12 +165,16 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return newItems;
     });
 
-    // Sync with database in the background (fire and forget)
-    removeFromCart(itemId).catch((error) => {
+    // Sync with database and reconcile if the server rejects or fails
+    try {
+      const result = await removeFromCart(itemId);
+      if (!result.success) {
+        await refreshCart();
+      }
+    } catch (error) {
       console.error("Error removing item:", error);
-      // If database update fails, refresh cart to get correct state
-      refreshCart();
-    });
+      await refreshCart();
+    }
   };
 
   const updateQuantity = async (itemId: string, quantity: number) => {
@@ -204,10 +208,16 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return newItems;
     });
 
-    updateCartItem(itemId, quantity).catch((error) => {
+    try {
+      const result = await updateCartItem(itemId, quantity);
+      if (!result.success) {
+        console.warn("Cart quantity update rejected:", result.error);
+        await refreshCart();
+      }
+    } catch (error) {
       console.error("Error updating quantity:", error);
-      refreshCart();
-    });
+      await refreshCart();
+    }
   };
 
   const clearCartItems = useCallback(async () => {

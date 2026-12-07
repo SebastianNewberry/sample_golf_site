@@ -11,6 +11,8 @@ import {
   useElements,
 } from "@stripe/react-stripe-js";
 import { useCart } from "@/app/components/cart/CartContext";
+import { invalidateProgramCatalog } from "@/app/components/ProgramCatalogContext";
+import { invalidatePrivateInstructionSlots } from "@/app/components/usePrivateInstructionSlots";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -83,9 +85,12 @@ function CheckoutSuccess() {
   useEffect(() => {
     if (verificationState !== "verified") return;
     clearCart();
+    invalidateProgramCatalog();
+    invalidatePrivateInstructionSlots();
+    router.refresh();
     localStorage.removeItem("checkout_form_data");
     localStorage.removeItem("pending_checkout_id");
-  }, [verificationState, clearCart]);
+  }, [verificationState, clearCart, router]);
 
   useEffect(() => {
     const verify = async () => {

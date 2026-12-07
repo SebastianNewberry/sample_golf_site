@@ -51,6 +51,16 @@ type WireRecord = Omit<ProgramCatalogRecord, "program" | "sessions"> & {
 
 let cachedPrograms: Map<string, ProgramCatalogRecord> | null = null;
 let inflight: Promise<Map<string, ProgramCatalogRecord>> | null = null;
+const invalidationListeners = new Set<() => void>();
+
+/** Clear the client-side program catalog cache (e.g. after checkout completes). */
+export function invalidateProgramCatalog() {
+  cachedPrograms = null;
+  inflight = null;
+  for (const listener of invalidationListeners) {
+    listener();
+  }
+}
 
 const sharedProgramHrefs = PROGRAM_CATALOG.map((entry) => entry.href);
 
@@ -89,9 +99,8 @@ function isCatalogPayload(value: unknown): value is { programs: WireRecord[] } {
 }
 
 function loadCatalog(): Promise<Map<string, ProgramCatalogRecord>> {
-  if (cachedPrograms) return Promise.resolve(cachedPrograms);
   if (!inflight) {
-    inflight = fetch("/api/programs/catalog")
+    inflight = fetch("/api/programs/catalog", { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error("Failed to load programs");
         const body: unknown = await response.json();
@@ -104,9 +113,8 @@ function loadCatalog(): Promise<Map<string, ProgramCatalogRecord>> {
         cachedPrograms = programs;
         return programs;
       })
-      .catch((error: unknown) => {
+      .finally(() => {
         inflight = null;
-        throw error;
       });
   }
   return inflight;
@@ -122,11 +130,32 @@ export function ProgramCatalogProvider({ children }: { children: ReactNode }) {
   );
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const onInvalidate = () => {
+      setPrograms(null);
+      setStatus("idle");
+      setError(null);
+    };
+    invalidationListeners.add(onInvalidate);
+    return () => {
+      invalidationListeners.delete(onInvalidate);
+    };
+  }, []);
+
   const ensureLoaded = useCallback(() => {
     if (cachedPrograms) {
+      // Render last-fetched data immediately to avoid a skeleton flash,
+      // and always revalidate from the server right away (no TTL).
       setPrograms(cachedPrograms);
       setStatus("ready");
       setError(null);
+      loadCatalog()
+        .then((nextPrograms) => {
+          setPrograms(nextPrograms);
+        })
+        .catch(() => {
+          // Keep existing data if background refresh fails
+        });
       return;
     }
 
@@ -176,8 +205,10 @@ export function useProgramCatalog() {
 
 /** Start the one-time catalog fetch without blocking the current page. */
 export function useWarmProgramCatalog() {
-  const { ensureLoaded } = useProgramCatalog();
+  const { status, ensureLoaded } = useProgramCatalog();
   useEffect(() => {
-    ensureLoaded();
-  }, [ensureLoaded]);
+    if (status === "idle") {
+      ensureLoaded();
+    }
+  }, [status, ensureLoaded]);
 }

@@ -3,6 +3,8 @@ import "server-only";
 import { getAllPrograms } from "@/db/queries/programs";
 import { NextResponse } from "next/server";
 
+export const dynamic = "force-dynamic";
+
 /**
  * GET /api/gift-cards/programs
  * Returns active programs with their prices for the gift card purchase page
