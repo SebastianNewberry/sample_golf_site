@@ -42,6 +42,11 @@ import {
   getSlotEnrollmentCount,
 } from "@/db/queries/programs";
 import { sendRegistrationConfirmationEmail } from "@/lib/email";
+import {
+  getActiveGoogleCalendarIntegration,
+  updateGoogleCalendarTokens,
+} from "@/db/queries/google-calendar";
+import { createEvent } from "@/lib/google-calendar";
 
 interface AdultFormData {
   firstName: string;
@@ -653,6 +658,48 @@ async function fulfillFullCoverageCheckout(params: {
       firstItem.registrationType === "adult" ? "Adult" : "Junior";
     const title = `${firstTypeLabel} Lesson (${groupItems.length} participant${groupItems.length === 1 ? "" : "s"})`;
 
+    let googleCalendarEventId: string | undefined;
+    let googleCalendarId: string | undefined;
+
+    if (availability.available) {
+      try {
+        const activeIntegration = await getActiveGoogleCalendarIntegration();
+        if (activeIntegration) {
+          const gEvent = await createEvent(
+            activeIntegration.accessToken,
+            activeIntegration.refreshToken || undefined,
+            activeIntegration.calendarId,
+            {
+              summary: title,
+              description: notes,
+              start: {
+                dateTime: startDate.toISOString(),
+                timeZone: "America/New_York",
+              },
+              end: {
+                dateTime: endDate.toISOString(),
+                timeZone: "America/New_York",
+              },
+              colorId: firstItem.registrationType === "adult" ? "6" : "10",
+            },
+            async (tokens) => {
+              await updateGoogleCalendarTokens(activeIntegration.id, {
+                accessToken: tokens.access_token || undefined,
+                refreshToken: tokens.refresh_token || undefined,
+              });
+            },
+          );
+          googleCalendarEventId = gEvent.id || undefined;
+          googleCalendarId = activeIntegration.calendarId;
+        }
+      } catch (gErr) {
+        console.error(
+          "[Checkout] Failed to create Google Calendar event for private booking:",
+          gErr,
+        );
+      }
+    }
+
     const newBooking = await createBooking(
       {
         title,
@@ -662,6 +709,8 @@ async function fulfillFullCoverageCheckout(params: {
         type: firstItem.registrationType,
         status,
         notes,
+        googleCalendarEventId,
+        googleCalendarId,
       },
       [],
     );

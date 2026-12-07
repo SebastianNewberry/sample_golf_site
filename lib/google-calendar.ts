@@ -48,13 +48,25 @@ export async function getTokens(code: string): Promise<Credentials> {
 }
 
 // Create authenticated calendar client
-export function createCalendarClient(accessToken: string, refreshToken?: string): calendar_v3.Calendar {
+export function createCalendarClient(
+    accessToken: string,
+    refreshToken?: string,
+    onTokens?: (tokens: Credentials) => void | Promise<void>
+): calendar_v3.Calendar {
     const auth = createOAuthClient();
 
     auth.setCredentials({
         access_token: accessToken,
         refresh_token: refreshToken
     });
+
+    if (onTokens) {
+        auth.on('tokens', (tokens) => {
+            Promise.resolve(onTokens(tokens)).catch((err) => {
+                console.error('Failed to persist refreshed Google tokens:', err);
+            });
+        });
+    }
 
     return google.calendar({ version: 'v3', auth });
 }
@@ -76,10 +88,11 @@ export async function createEvent(
     accessToken: string,
     refreshToken: string | undefined,
     calendarId: string,
-    eventData: calendar_v3.Schema$Event
+    eventData: calendar_v3.Schema$Event,
+    onTokens?: (tokens: Credentials) => void | Promise<void>
 ) {
     try {
-        const calendar = createCalendarClient(accessToken, refreshToken);
+        const calendar = createCalendarClient(accessToken, refreshToken, onTokens);
         const response = await calendar.events.insert({
             calendarId,
             requestBody: eventData,
