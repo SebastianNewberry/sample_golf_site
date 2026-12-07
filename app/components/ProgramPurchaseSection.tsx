@@ -85,7 +85,7 @@ function CompactMobileSessionSchedule({
 
   for (const entry of mergedEntries) {
     const dayName = entry.date.toLocaleDateString("en-US", {
-      weekday: "short",
+      weekday: "long",
       timeZone: "America/New_York",
     });
     const key = `${dayName}-${entry.timeRange}`;
