@@ -40,7 +40,13 @@ export function BeginnerSeriesPageClient({
     const schedule = s.schedule ? parseSchedule(s.schedule) : null;
     const startDate =
       schedule && schedule.length > 0 ? schedule[0].date : undefined;
-    return { id: s.id, name: s.name, startDate, isBooked: (s as any).isBooked };
+    return {
+      id: s.id,
+      name: s.name,
+      startDate,
+      isBooked: (s as ProgramSession & { isBooked?: boolean }).isBooked,
+      schedule,
+    };
   });
 
   return (

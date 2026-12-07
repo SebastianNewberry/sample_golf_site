@@ -92,13 +92,10 @@ export interface RawSlot {
 
 // Helper to get EST HH:mm time string from a Date object
 export const toESTTimeString = (date: Date) => {
-  // Use toLocaleTimeString with America/New_York timezone
   const timeStr = date.toLocaleTimeString("en-US", {
     timeZone: "America/New_York",
-    hour12: false,
+    hourCycle: "h23",
   });
-  // Format is likely "HH:mm:ss" or "H:mm:ss" depending on locale options, usually H:mm:ss for en-US 24h
-  // We want "HH:mm"
   const parts = timeStr.split(":");
   const h = parts[0].padStart(2, "0");
   const m = parts[1].padStart(2, "0");
@@ -112,10 +109,11 @@ export function extractBookedSessions(sessions: any[]): BookedSession[] {
 
     if (Array.isArray(sched) && sched.length > 0) {
       return sched.map((slot: any) => {
-        // Parse YYYY-MM-DD as local date (not UTC midnight)
-        const [y, m, d] = slot.date.split('-').map(Number);
+        // Anchor YYYY-MM-DD at noon UTC so it always resolves to the same calendar day in America/New_York
+        const datePart =
+          typeof slot.date === "string" ? slot.date.split("T")[0] : "";
         return {
-          date: new Date(y, m - 1, d),
+          date: new Date(`${datePart}T12:00:00Z`),
           startTime: slot.startTime,
           endTime: slot.endTime,
         };

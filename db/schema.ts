@@ -138,6 +138,11 @@ export const googleCalendarIntegration = pgTable(
     refreshToken: text("refresh_token"),
     calendarId: text("calendar_id").notNull(), // Primary calendar ID to sync with
     isActive: boolean("is_active").default(true).notNull(),
+    syncToken: text("sync_token"),
+    watchChannelId: text("watch_channel_id"),
+    watchResourceId: text("watch_resource_id"),
+    watchChannelToken: text("watch_channel_token"),
+    watchExpiration: timestamp("watch_expiration"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()

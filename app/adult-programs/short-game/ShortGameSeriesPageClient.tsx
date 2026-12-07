@@ -61,7 +61,8 @@ export function ShortGameSeriesPageClient({
                 id: s.id,
                 name: s.name,
                 startDate,
-                isBooked: (s as any).isBooked,
+                isBooked: (s as ProgramSession & { isBooked?: boolean }).isBooked,
+                schedule,
               };
             })}
             selectedSessionId={selectedSessionId}

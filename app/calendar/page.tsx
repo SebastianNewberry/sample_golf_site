@@ -4,7 +4,11 @@ import {
   ProgramCalendar,
   CalendarEvent,
 } from "@/app/components/ProgramCalendar";
-import { parseSchedule, parseLocalDate } from "@/lib/session-schedule";
+import {
+  formatTime12h,
+  parseSchedule,
+  parseLocalDate,
+} from "@/lib/session-schedule";
 import {
   getInstructorAvailability,
   getProgramsWithSessions,
@@ -54,7 +58,7 @@ function CalendarLegendList({
   const privates = items.filter(isPrivateCatalogEntry);
 
   return (
-    <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pr-1 text-sm text-gray-700 [scrollbar-gutter:stable]">
+    <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 text-sm text-gray-700 [scrollbar-gutter:stable]">
       {regular.map((entry) => (
         <li key={entry.id} className="flex items-center gap-2">
           <div className={`w-3 h-3 rounded-full ${groupDot} shrink-0`} />
@@ -214,17 +218,7 @@ async function addPrivateInstructionEvents(
     const formattedIntervals = intervals
       .map((interval) => {
         const [start, end] = interval.split("-");
-        const formatTime = (t: string) => {
-          const [h, m] = t.split(":").map(Number);
-          const d = new Date();
-          d.setHours(h, m);
-          return d.toLocaleTimeString("en-US", {
-            hour: "numeric",
-            minute: "2-digit",
-            timeZone: "America/New_York",
-          });
-        };
-        return `${formatTime(start)} - ${formatTime(end)}`;
+        return `${formatTime12h(start)} - ${formatTime12h(end)}`;
       })
       .join(", ");
 
@@ -272,17 +266,7 @@ async function addPrivateInstructionEvents(
     const formattedIntervals = intervals
       .map((interval) => {
         const [start, end] = interval.split("-");
-        const formatTime = (t: string) => {
-          const [h, m] = t.split(":").map(Number);
-          const d = new Date();
-          d.setHours(h, m);
-          return d.toLocaleTimeString("en-US", {
-            hour: "numeric",
-            minute: "2-digit",
-            timeZone: "America/New_York",
-          });
-        };
-        return `${formatTime(start)} - ${formatTime(end)}`;
+        return `${formatTime12h(start)} - ${formatTime12h(end)}`;
       })
       .join(", ");
 

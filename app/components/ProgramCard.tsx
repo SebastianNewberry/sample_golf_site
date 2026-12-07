@@ -2,7 +2,10 @@
 
 import Image from "next/image";
 import { ReactNode } from "react";
-import { ProgramPurchaseSection } from "@/app/components/ProgramPurchaseSection";
+import {
+  ProgramPurchaseSection,
+  type ProgramPurchaseSession,
+} from "@/app/components/ProgramPurchaseSection";
 import { ProgramPageTitle } from "@/app/components/ProgramPageTitle";
 import { SafeHTML } from "@/app/components/SafeHTML";
 import {
@@ -20,7 +23,7 @@ interface ProgramCardProps {
   programId: string;
   programPrice: number;
   duration: string;
-  sessions: Array<{ id: string; name: string; startDate?: string | Date }>;
+  sessions: ProgramPurchaseSession[];
   registrationType: "adult" | "junior";
   selectedSessionId?: string;
   onSessionChange?: (sessionId: string) => void;

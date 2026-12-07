@@ -170,7 +170,10 @@ export function resolveCartItemPrice(
   const basePlayersCount = Number(matchedOption.playersCount) || 1;
 
   if (program.schedulingType === "series") {
-    return { priceAtAdd: packagePrice.toFixed(2), lineTotal: packagePrice.toFixed(2) };
+    return {
+      priceAtAdd: packagePrice.toFixed(2),
+      lineTotal: (packagePrice * item.quantity).toFixed(2),
+    };
   }
 
   const priceAtAdd = perPlayerUnitPrice(packagePrice, basePlayersCount);

@@ -1,6 +1,7 @@
 "use client";
 
 import { ProgramCard } from "@/app/components/ProgramCard";
+import type { ProgramPurchaseSession } from "@/app/components/ProgramPurchaseSection";
 
 interface OpenPracticeClientProps {
   imageUrl?: string;
@@ -10,7 +11,7 @@ interface OpenPracticeClientProps {
   programId: string;
   programPrice: number;
   duration: string;
-  sessions: Array<{ id: string; name: string; startDate?: string | Date }>;
+  sessions: ProgramPurchaseSession[];
   selectedSessionId: string;
   onSessionChange: (sessionId: string) => void;
 }
@@ -27,15 +28,6 @@ export function OpenPracticeClient({
   selectedSessionId,
   onSessionChange,
 }: OpenPracticeClientProps) {
-  const actualSessions = sessions.length > 0
-    ? sessions
-    : [
-      {
-        id: "saturday",
-        name: "Saturday 11:00 AM - Call to Reserve",
-      },
-    ];
-
   return (
     <ProgramCard
       imageUrl={imageUrl}
@@ -46,11 +38,10 @@ export function OpenPracticeClient({
       programId={programId}
       programPrice={programPrice}
       duration={duration}
-      sessions={actualSessions}
+      sessions={sessions}
       registrationType="adult"
       selectedSessionId={selectedSessionId}
       onSessionChange={onSessionChange}
-      showContactButton={true}
     />
   );
 }

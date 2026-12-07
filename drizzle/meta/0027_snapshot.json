@@ -1,6 +1,6 @@
 {
-  "id": "6e2c5f6f-8996-4fce-94c6-70cb56c8caa6",
-  "prevId": "a02e7b06-f6ef-478c-ab41-7658c5d80fc0",
+  "id": "a98f5daa-357b-490b-a1b5-497d6edf47a7",
+  "prevId": "6e2c5f6f-8996-4fce-94c6-70cb56c8caa6",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1746,6 +1746,12 @@
           "notNull": true,
           "default": "'session'"
         },
+        "series_capacity_per_slot": {
+          "name": "series_capacity_per_slot",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "pricing_options": {
           "name": "pricing_options",
           "type": "json",
@@ -2101,6 +2107,159 @@
           ]
         }
       },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.series_slot_enrollment": {
+      "name": "series_slot_enrollment",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "program_session_id": {
+          "name": "program_session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slot_date": {
+          "name": "slot_date",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slot_start_time": {
+          "name": "slot_start_time",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slot_end_time": {
+          "name": "slot_end_time",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "adult_registration_id": {
+          "name": "adult_registration_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "junior_program_registration_id": {
+          "name": "junior_program_registration_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'confirmed'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "series_slot_enrollment_session_idx": {
+          "name": "series_slot_enrollment_session_idx",
+          "columns": [
+            {
+              "expression": "program_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "series_slot_enrollment_slot_idx": {
+          "name": "series_slot_enrollment_slot_idx",
+          "columns": [
+            {
+              "expression": "program_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "slot_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "slot_start_time",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "series_slot_enrollment_program_session_id_program_session_id_fk": {
+          "name": "series_slot_enrollment_program_session_id_program_session_id_fk",
+          "tableFrom": "series_slot_enrollment",
+          "tableTo": "program_session",
+          "columnsFrom": [
+            "program_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "series_slot_enrollment_adult_registration_id_adult_registration_id_fk": {
+          "name": "series_slot_enrollment_adult_registration_id_adult_registration_id_fk",
+          "tableFrom": "series_slot_enrollment",
+          "tableTo": "adult_registration",
+          "columnsFrom": [
+            "adult_registration_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "series_slot_enrollment_junior_program_registration_id_junior_program_registration_id_fk": {
+          "name": "series_slot_enrollment_junior_program_registration_id_junior_program_registration_id_fk",
+          "tableFrom": "series_slot_enrollment",
+          "tableTo": "junior_program_registration",
+          "columnsFrom": [
+            "junior_program_registration_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

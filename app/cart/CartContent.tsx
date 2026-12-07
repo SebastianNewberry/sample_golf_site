@@ -68,8 +68,10 @@ export default function CartContent() {
   const {
     items,
     total,
+    taxAmount,
     discountAmount,
     finalTotal,
+    appliedDiscount,
     isLoading,
     removeItem,
     updateQuantity,
@@ -390,7 +392,15 @@ export default function CartContent() {
                     let isSoldOut = false;
                     let hasInsufficientQuantity = false;
 
-                    if (item.session) {
+                    if (isSeries) {
+                      if (
+                        typeof item.availability?.maxQuantity === "number"
+                      ) {
+                        maxQuantity = item.availability.maxQuantity;
+                        isSoldOut = maxQuantity === 0;
+                        hasInsufficientQuantity = item.quantity > maxQuantity;
+                      }
+                    } else if (item.session) {
                       const enrolled = item.session.enrolledCount ?? 0;
                       maxQuantity = Math.max(
                         0,
@@ -402,7 +412,9 @@ export default function CartContent() {
 
                     // Check for new availability property
                     if (item.availability && !item.availability.isAvailable) {
-                      isSoldOut = true;
+                      if (!hasInsufficientQuantity) {
+                        isSoldOut = true;
+                      }
                     }
 
                     const hasError =
@@ -696,7 +708,16 @@ export default function CartContent() {
                                   </div>
                                   {(() => {
                                     let isDisabled = false;
-                                    if (item.session) {
+                                    if (isSeries) {
+                                      if (
+                                        typeof item.availability?.maxQuantity ===
+                                        "number"
+                                      ) {
+                                        isDisabled =
+                                          item.quantity >=
+                                          item.availability.maxQuantity;
+                                      }
+                                    } else if (item.session) {
                                       const enrolled =
                                         item.session.enrolledCount ?? 0;
                                       const maxAvailable =
@@ -738,7 +759,16 @@ export default function CartContent() {
                                     return (
                                       <button
                                         onClick={() => {
-                                          if (item.session) {
+                                          if (isSeries) {
+                                            if (
+                                              typeof item.availability
+                                                ?.maxQuantity === "number" &&
+                                              item.quantity + 1 >
+                                                item.availability.maxQuantity
+                                            ) {
+                                              return;
+                                            }
+                                          } else if (item.session) {
                                             const enrolled =
                                               item.session.enrolledCount ?? 0;
                                             const maxAvailable =
@@ -820,33 +850,45 @@ export default function CartContent() {
                   <div className="space-y-4 mb-8">
                     <DiscountSection />
                     
-                    {discountAmount > 0 ? (
-                      <div className="space-y-2 pt-2">
-                        <div className="flex justify-between text-sm text-gray-600">
-                          <span>Subtotal</span>
-                          <span>${formatPrice(total)}</span>
-                        </div>
+                    <div className="space-y-2 pt-2">
+                      <div className="flex justify-between text-sm text-gray-600">
+                        <span>Subtotal</span>
+                        <span>${formatPrice(total)}</span>
+                      </div>
+                      {appliedDiscount?.type === "promo" && discountAmount > 0 && (
                         <div className="flex justify-between text-sm text-green-600">
-                          <span>Discount</span>
-                          <span className="font-medium">-${formatPrice(discountAmount)}</span>
+                          <span>Promo ({appliedDiscount.code})</span>
+                          <span className="font-medium">
+                            -${formatPrice(discountAmount)}
+                          </span>
                         </div>
-                        <div className="border-t border-gray-200 pt-3">
-                          <div className="flex justify-between text-2xl font-bold text-gray-800">
-                            <span>Total</span>
-                            <span className="text-green-700">
-                              ${formatPrice(finalTotal)}
+                      )}
+                      {taxAmount > 0 && (
+                        <div className="flex justify-between text-sm text-gray-600">
+                          <span>Sales Tax (6%)</span>
+                          <span>${formatPrice(taxAmount)}</span>
+                        </div>
+                      )}
+                      {appliedDiscount?.type === "gift_card" &&
+                        discountAmount > 0 && (
+                          <div className="flex justify-between text-sm text-green-600">
+                            <span>
+                              Gift Card ({appliedDiscount.code.slice(0, 4)}...)
+                            </span>
+                            <span className="font-medium">
+                              -${formatPrice(discountAmount)}
                             </span>
                           </div>
+                        )}
+                      <div className="border-t border-gray-200 pt-3">
+                        <div className="flex justify-between text-2xl font-bold text-gray-800">
+                          <span>Total</span>
+                          <span className="text-green-700">
+                            ${formatPrice(finalTotal)}
+                          </span>
                         </div>
                       </div>
-                    ) : (
-                      <div className="flex justify-between text-2xl font-bold text-gray-800 border-t border-gray-200 pt-4">
-                        <span>Total</span>
-                        <span className="text-green-700">
-                          ${formatPrice(total)}
-                        </span>
-                      </div>
-                    )}
+                    </div>
                   </div>
 
                   <Button

@@ -54,6 +54,10 @@ export async function purchaseGiftCard(data: {
   const paymentIntent = await stripe.paymentIntents.create({
     amount: Math.round(amount * 100), // Stripe uses cents
     currency: "usd",
+    automatic_payment_methods: {
+      enabled: true,
+    },
+    receipt_email: purchaserEmail,
     metadata: {
       type: "gift_card_purchase",
       giftCardId: giftCard.id,

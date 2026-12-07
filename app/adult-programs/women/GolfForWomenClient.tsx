@@ -1,6 +1,7 @@
 "use client";
 
 import { ProgramCard } from "@/app/components/ProgramCard";
+import type { ProgramPurchaseSession } from "@/app/components/ProgramPurchaseSection";
 
 interface GolfForWomenClientProps {
   imageUrl?: string;
@@ -10,7 +11,7 @@ interface GolfForWomenClientProps {
   programId: string;
   programPrice: number;
   duration: string;
-  sessions: Array<{ id: string; name: string; startDate?: string | Date }>;
+  sessions: ProgramPurchaseSession[];
 
   selectedSessionId: string;
   onSessionChange: (sessionId: string) => void;

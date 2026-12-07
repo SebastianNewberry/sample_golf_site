@@ -222,16 +222,49 @@ export async function addToCart(data: {
         // Per-slot capacity validation for Series programs
         if (programData.schedulingType === "series" && data.programSessionId) {
           const capacity = programData.seriesCapacityPerSlot || 999;
+          const existingCart = await getCartWithItems(sessionId);
+          const requestedPlayersForSeries = Math.max(
+            1,
+            Math.floor(
+              Number(data.quantity) || Number(matchedOption.playersCount) || 1,
+            ),
+          );
           for (const slot of slotsToValidate) {
             const enrolledCount = await getSlotEnrollmentCount(
               data.programSessionId,
               slot.date,
               slot.startTime,
             );
-            if (enrolledCount >= capacity) {
+            const inCartForSlot =
+              existingCart?.items
+                .filter((i) => i.programSessionId === data.programSessionId)
+                .reduce((sum, i) => {
+                  const meta = parseCartMetadata(i.metadata);
+                  const iSlots = Array.isArray(meta.slots)
+                    ? meta.slots
+                    : meta.date
+                      ? [meta]
+                      : [];
+                  const matches = iSlots.some(
+                    (s: any) =>
+                      s.date === slot.date && s.startTime === slot.startTime,
+                  );
+                  return matches ? sum + i.quantity : sum;
+                }, 0) || 0;
+            if (
+              enrolledCount + inCartForSlot + requestedPlayersForSeries >
+              capacity
+            ) {
+              const remainingForSlot = Math.max(
+                0,
+                capacity - enrolledCount - inCartForSlot,
+              );
               return {
                 success: false,
-                error: `The session on ${slot.date} at ${slot.startTime} is full (${capacity}/${capacity} spots taken).`,
+                error:
+                  enrolledCount >= capacity
+                    ? `The session on ${slot.date} at ${slot.startTime} is full (${capacity}/${capacity} spots taken).`
+                    : `Only ${remainingForSlot} ${remainingForSlot === 1 ? "spot is" : "spots are"} available on ${slot.date} at ${slot.startTime}${inCartForSlot > 0 ? ` (${inCartForSlot} already in your cart)` : ""}.`,
               };
             }
           }
@@ -452,6 +485,17 @@ export async function getCartCount() {
  */
 export async function removeFromCart(itemId: string) {
   try {
+    const sessionId = await getSessionId();
+    if (!sessionId) {
+      return { success: false, error: "Cart not found" };
+    }
+
+    const cartData = await getCartWithItems(sessionId);
+    const ownsItem = cartData?.items.some((i) => i.id === itemId);
+    if (!ownsItem) {
+      return { success: false, error: "Item not found in your cart" };
+    }
+
     await removeCartItem(itemId);
     return { success: true, message: "Item removed from cart" };
   } catch (error) {
@@ -529,6 +573,69 @@ export async function updateCartItem(itemId: string, quantity: number) {
       };
     }
 
+    // Enforce minimum player count for non-on-course multi-player private packages
+    if (!isOnCourse && !isSeries && selectedPackage && quantity > 0) {
+      const basePlayersCount = Number(selectedPackage.playersCount) || 1;
+      if (quantity < basePlayersCount) {
+        return {
+          success: false,
+          error: `This package requires at least ${basePlayersCount} players.`,
+        };
+      }
+    }
+
+    // Per-slot capacity check when increasing quantity on Series items
+    if (
+      quantity > item.quantity &&
+      isSeries &&
+      item.programSessionId &&
+      item.metadata
+    ) {
+      const capacity = programData?.seriesCapacityPerSlot || 999;
+      const meta = parseCartMetadata(item.metadata);
+      const slots = Array.isArray(meta.slots)
+        ? meta.slots
+        : meta.date
+          ? [meta]
+          : [];
+
+      for (const slot of slots as Array<{ date: string; startTime: string }>) {
+        const enrolledCount = await getSlotEnrollmentCount(
+          item.programSessionId,
+          slot.date,
+          slot.startTime,
+        );
+        const otherInCartForSlot = cartData.items
+          .filter(
+            (i) => i.id !== item.id && i.programSessionId === item.programSessionId,
+          )
+          .reduce((sum, i) => {
+            const iMeta = parseCartMetadata(i.metadata);
+            const iSlots = Array.isArray(iMeta.slots)
+              ? iMeta.slots
+              : iMeta.date
+                ? [iMeta]
+                : [];
+            const matches = iSlots.some(
+              (s: any) =>
+                s.date === slot.date && s.startTime === slot.startTime,
+            );
+            return matches ? sum + i.quantity : sum;
+          }, 0);
+
+        if (enrolledCount + otherInCartForSlot + quantity > capacity) {
+          const availableForItem = Math.max(
+            0,
+            capacity - enrolledCount - otherInCartForSlot,
+          );
+          return {
+            success: false,
+            error: `Only ${availableForItem} ${availableForItem === 1 ? "spot is" : "spots are"} available on ${slot.date} at ${slot.startTime}.`,
+          };
+        }
+      }
+    }
+
     if (
       quantity > item.quantity &&
       item.programSessionId &&
@@ -538,11 +645,17 @@ export async function updateCartItem(itemId: string, quantity: number) {
       const { remaining } = await checkProgramSessionCapacity(
         item.programSessionId,
       );
+      const otherInCart = cartData.items
+        .filter(
+          (i) => i.id !== item.id && i.programSessionId === item.programSessionId,
+        )
+        .reduce((sum, i) => sum + i.quantity, 0);
 
-      if (quantity > remaining) {
+      if (otherInCart + quantity > remaining) {
+        const availableForItem = Math.max(0, remaining - otherInCart);
         return {
           success: false,
-          error: `Only ${remaining} ${remaining === 1 ? "spot is" : "spots are"} available for this session.`,
+          error: `Only ${availableForItem} ${availableForItem === 1 ? "spot is" : "spots are"} available for this session.`,
         };
       }
     }

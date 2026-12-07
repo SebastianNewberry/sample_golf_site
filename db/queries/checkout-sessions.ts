@@ -55,7 +55,7 @@ export async function createCheckoutSession(data: {
       taxAmount: data.taxAmount ?? "0",
       subtotalAmount: data.subtotalAmount ?? "0",
       discountAmount: data.discountAmount ?? "0",
-      taxInclusive: data.taxInclusive ?? true,
+      taxInclusive: data.taxInclusive ?? false,
       promoCodeId: data.promoCodeId,
       giftCardId: data.giftCardId,
       customerEmail: data.customerEmail,

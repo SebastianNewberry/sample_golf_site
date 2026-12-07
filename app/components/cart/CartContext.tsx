@@ -58,6 +58,7 @@ interface CartItem {
   availability?: {
     isAvailable: boolean;
     error?: string;
+    maxQuantity?: number;
   };
 }
 
@@ -65,6 +66,7 @@ interface CartContextType {
   items: CartItem[];
   itemCount: number;
   total: number;
+  taxAmount: number;
   discountAmount: number;
   finalTotal: number;
   isLoading: boolean;
@@ -222,17 +224,49 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
   }, [refreshCart]);
 
-  // Calculate discount amount
-  const discountAmount = React.useMemo(() => {
-    if (!appliedDiscount) return 0;
-    if (appliedDiscount.discountType === "percentage") {
-      return Math.min(total, (total * appliedDiscount.discountValue) / 100);
-    }
-    // Fixed amount or gift card balance
-    return Math.min(total, appliedDiscount.discountValue);
-  }, [appliedDiscount, total]);
+  // Calculate sales tax (Michigan 6%, added on top) and discounts.
+  // Promo codes reduce the taxable subtotal before tax;
+  // gift cards apply as payment after tax so tax is still charged on the purchase.
+  const { taxAmount, discountAmount, finalTotal } = React.useMemo(() => {
+    const TAX_RATE = 0.06;
 
-  const finalTotal = Math.max(0, total - discountAmount);
+    if (appliedDiscount?.type === "promo") {
+      const promoDiscount =
+        appliedDiscount.discountType === "percentage"
+          ? Math.min(total, Math.round(total * appliedDiscount.discountValue) / 100)
+          : Math.min(total, appliedDiscount.discountValue);
+      const taxableSubtotal = Math.max(0, total - promoDiscount);
+      const tax = Math.round(taxableSubtotal * TAX_RATE * 100) / 100;
+      const final = Math.round((taxableSubtotal + tax) * 100) / 100;
+      return {
+        taxAmount: tax,
+        discountAmount: Math.round(promoDiscount * 100) / 100,
+        finalTotal: final,
+      };
+    }
+
+    const tax = Math.round(total * TAX_RATE * 100) / 100;
+    const grossWithTax = Math.round((total + tax) * 100) / 100;
+
+    if (appliedDiscount?.type === "gift_card") {
+      const giftCardApplied = Math.min(grossWithTax, appliedDiscount.discountValue);
+      const final = Math.max(
+        0,
+        Math.round((grossWithTax - giftCardApplied) * 100) / 100,
+      );
+      return {
+        taxAmount: tax,
+        discountAmount: Math.round(giftCardApplied * 100) / 100,
+        finalTotal: final,
+      };
+    }
+
+    return {
+      taxAmount: tax,
+      discountAmount: 0,
+      finalTotal: grossWithTax,
+    };
+  }, [appliedDiscount, total]);
 
   return (
     <CartContext.Provider
@@ -240,6 +274,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         items,
         itemCount,
         total,
+        taxAmount,
         discountAmount,
         finalTotal,
         isLoading,

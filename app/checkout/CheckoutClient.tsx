@@ -210,15 +210,23 @@ export function CheckoutClient() {
   // Payment states
   const [clientSecret, setClientSecret] = useState<string>("");
   const [paymentTotal, setPaymentTotal] = useState<number>(0);
+  const [serverTaxAmount, setServerTaxAmount] = useState<number | null>(null);
+  const [serverChargeAmount, setServerChargeAmount] = useState<number | null>(
+    null,
+  );
 
   const {
     items,
     total,
+    taxAmount,
     discountAmount,
     finalTotal,
     isLoading,
     appliedDiscount,
   } = useCart();
+
+  const displayedTax = serverTaxAmount ?? taxAmount;
+  const displayedTotal = serverChargeAmount ?? finalTotal;
 
   // Check for success redirect
   const isSuccess = searchParams.get("success") === "true";
@@ -429,7 +437,15 @@ export function CheckoutClient() {
 
       if (result.success && result.clientSecret) {
         setClientSecret(result.clientSecret);
-        setPaymentTotal(finalTotal);
+        const authoritativeTotal =
+          typeof result.chargeAmount === "number"
+            ? result.chargeAmount
+            : finalTotal;
+        setPaymentTotal(authoritativeTotal);
+        if (typeof result.taxAmount === "number") {
+          setServerTaxAmount(result.taxAmount);
+        }
+        setServerChargeAmount(authoritativeTotal);
         if (result.checkoutId) {
           localStorage.setItem("pending_checkout_id", result.checkoutId);
         }
@@ -779,23 +795,23 @@ export function CheckoutClient() {
               </div>
 
               {/* Discount Code Section */}
-              <DiscountSection />
+              <div className="mb-4">
+                <DiscountSection />
+              </div>
 
               {/* Pricing Breakdown */}
-              <div className="border-t border-gray-200 pt-3">
-                {appliedDiscount && discountAmount > 0 ? (
-                  <div className="space-y-2">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-600">Subtotal</span>
-                      <span className="text-gray-800">
-                        ${formatPrice(total)}
-                      </span>
-                    </div>
+              <div className="border-t border-gray-200 pt-4">
+                <div className="space-y-2">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-gray-600">Subtotal</span>
+                    <span className="text-gray-800">
+                      ${formatPrice(total)}
+                    </span>
+                  </div>
+                  {appliedDiscount?.type === "promo" && discountAmount > 0 && (
                     <div className="flex justify-between text-sm">
                       <span className="text-green-600">
-                        {appliedDiscount.type === "gift_card"
-                          ? `Gift Card (${appliedDiscount.code.slice(0, 4)}...)`
-                          : `Promo (${appliedDiscount.code})`}
+                        Promo ({appliedDiscount.code})
                         {appliedDiscount.discountType === "percentage" &&
                           ` ${appliedDiscount.discountValue}%`}
                       </span>
@@ -803,21 +819,33 @@ export function CheckoutClient() {
                         -${formatPrice(discountAmount)}
                       </span>
                     </div>
-                    <div className="flex justify-between text-lg font-bold text-gray-800 pt-1 border-t border-gray-100">
-                      <span>Total</span>
-                      <span className="text-green-700">
-                        ${formatPrice(finalTotal)}
+                  )}
+                  {displayedTax > 0 && (
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-600">Sales Tax (6%)</span>
+                      <span className="text-gray-800">
+                        ${formatPrice(displayedTax)}
                       </span>
                     </div>
-                  </div>
-                ) : (
-                  <div className="flex justify-between text-lg font-bold text-gray-800">
+                  )}
+                  {appliedDiscount?.type === "gift_card" &&
+                    discountAmount > 0 && (
+                      <div className="flex justify-between text-sm">
+                        <span className="text-green-600">
+                          Gift Card ({appliedDiscount.code.slice(0, 4)}...)
+                        </span>
+                        <span className="text-green-600 font-medium">
+                          -${formatPrice(discountAmount)}
+                        </span>
+                      </div>
+                    )}
+                  <div className="flex justify-between text-lg font-bold text-gray-800 pt-1 border-t border-gray-100">
                     <span>Total</span>
                     <span className="text-green-700">
-                      ${formatPrice(total)}
+                      ${formatPrice(displayedTotal)}
                     </span>
                   </div>
-                )}
+                </div>
               </div>
             </Card>
           </div>

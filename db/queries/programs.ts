@@ -491,3 +491,16 @@ export async function getSlotEnrollmentCount(
 
   return result.count;
 }
+
+/**
+ * Create a series slot enrollment row.
+ */
+export async function createSeriesSlotEnrollment(
+  data: typeof seriesSlotEnrollment.$inferInsert,
+) {
+  const [created] = await db
+    .insert(seriesSlotEnrollment)
+    .values(data)
+    .returning();
+  return created;
+}

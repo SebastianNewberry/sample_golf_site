@@ -575,7 +575,7 @@ function SuccessScreen({ code, amount }: { code: string; amount: number }) {
 
           <div className="relative z-10 inline-block bg-white/10 backdrop-blur-md border border-white/20 rounded-xl px-8 py-3 shadow-inner">
             <p className="m-0 text-white text-4xl font-bold tracking-tight drop-shadow-md">
-              {formatPrice(amount.toString())}
+              ${formatPrice(amount.toString())}
             </p>
           </div>
 

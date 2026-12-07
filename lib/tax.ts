@@ -12,8 +12,8 @@ export const ACADEMY_TAX_ADDRESS = {
 
 export function isSalesTaxInclusive(): boolean {
   const value = process.env.SALES_TAX_INCLUSIVE;
-  if (value === undefined || value === "") return true;
-  return value !== "false" && value !== "0";
+  if (value === undefined || value === "") return false;
+  return value === "true" || value === "1";
 }
 
 function fallbackMichiganTax(amountCents: number, inclusive: boolean) {

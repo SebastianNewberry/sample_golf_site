@@ -62,7 +62,18 @@ export function GolfCampPageClient({
             programId={programId}
             programPrice={programPrice}
             duration={duration}
-            sessions={sessions.map((s) => ({ id: s.id, name: s.name }))} // Pass simplified sessions list to GolfCampClient
+            sessions={sessions.map((s) => {
+              const schedule = s.schedule ? parseSchedule(s.schedule) : null;
+              const startDate =
+                schedule && schedule.length > 0 ? schedule[0].date : undefined;
+              return {
+                id: s.id,
+                name: s.name,
+                startDate,
+                isBooked: (s as ProgramSession & { isBooked?: boolean }).isBooked,
+                schedule,
+              };
+            })}
             selectedSessionId={selectedSessionId}
             onSessionChange={onSessionChange}
           />

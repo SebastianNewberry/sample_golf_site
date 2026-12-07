@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { AddToCartButton } from "@/app/components/AddToCartButton";
 import { BuyNowButton } from "@/app/components/BuyNowButton";
 import { QuantitySelect } from "@/app/components/QuantitySelect";
-import { CalendarClock, Phone, AlertCircle, Loader2 } from "lucide-react";
+import { Calendar, CalendarClock, Phone, AlertCircle } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -18,12 +18,135 @@ import { formatPrice } from "@/lib/utils";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
 import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
 import { getPurchaseBlockReason } from "@/lib/purchase-availability";
+import {
+  type SessionDate,
+  formatTime12h,
+  parseLocalDate,
+} from "@/lib/session-schedule";
 
-interface Session {
+export interface ProgramPurchaseSession {
   id: string;
   name: string;
   startDate?: string | Date;
   isBooked?: boolean;
+  schedule?: SessionDate[] | null;
+}
+
+type Session = ProgramPurchaseSession;
+
+function CompactMobileSessionSchedule({
+  schedule,
+}: {
+  schedule: SessionDate[];
+}) {
+  const sorted = [...schedule].sort((a, b) => {
+    const dateCmp = a.date.localeCompare(b.date);
+    return dateCmp !== 0 ? dateCmp : a.startTime.localeCompare(b.startTime);
+  });
+
+  // Merge adjacent slots on the same date (e.g. 09:00-10:00 + 10:00-11:00)
+  const slotsByDate = new Map<string, { startTime: string; endTime: string }[]>();
+  for (const s of sorted) {
+    const existing = slotsByDate.get(s.date) ?? [];
+    existing.push({ startTime: s.startTime, endTime: s.endTime });
+    slotsByDate.set(s.date, existing);
+  }
+
+  const mergedEntries: { dateKey: string; date: Date; timeRange: string }[] = [];
+  for (const [dateKey, slots] of slotsByDate.entries()) {
+    const ranges: { start: string; end: string }[] = [];
+    let curStart = slots[0].startTime;
+    let curEnd = slots[0].endTime;
+    for (let i = 1; i < slots.length; i++) {
+      if (slots[i].startTime === curEnd) {
+        curEnd = slots[i].endTime;
+      } else {
+        ranges.push({ start: curStart, end: curEnd });
+        curStart = slots[i].startTime;
+        curEnd = slots[i].endTime;
+      }
+    }
+    ranges.push({ start: curStart, end: curEnd });
+
+    const date = parseLocalDate(dateKey);
+    for (const r of ranges) {
+      mergedEntries.push({
+        dateKey,
+        date,
+        timeRange: `${formatTime12h(r.start)} – ${formatTime12h(r.end)}`,
+      });
+    }
+  }
+
+  const groupsMap = new Map<
+    string,
+    { day: string; timeRange: string; dates: Date[] }
+  >();
+
+  for (const entry of mergedEntries) {
+    const dayName = entry.date.toLocaleDateString("en-US", {
+      weekday: "short",
+      timeZone: "America/New_York",
+    });
+    const key = `${dayName}-${entry.timeRange}`;
+    const group = groupsMap.get(key);
+    if (group) {
+      group.dates.push(entry.date);
+    } else {
+      groupsMap.set(key, {
+        day: dayName,
+        timeRange: entry.timeRange,
+        dates: [entry.date],
+      });
+    }
+  }
+
+  const groups = Array.from(groupsMap.values());
+  const sessionCount = mergedEntries.length;
+
+  return (
+    <div className="lg:hidden mb-4 rounded-lg border border-green-200/80 bg-green-50/40 px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-green-800">
+          <Calendar className="h-3.5 w-3.5 text-green-700 shrink-0" />
+          <span>Session Schedule</span>
+        </div>
+        <span className="text-[11px] font-medium text-green-700 bg-green-100/80 px-1.5 py-0.5 rounded">
+          {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        {groups.map((group, idx) => {
+          const dayLabel = group.dates.length > 1 ? `${group.day}s` : group.day;
+          return (
+            <div
+              key={idx}
+              className="border-l-2 border-green-400 pl-2 space-y-1"
+            >
+              <p className="text-xs font-semibold text-gray-800 leading-tight">
+                {dayLabel} · {group.timeRange}
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {group.dates.map((d, dIdx) => (
+                  <span
+                    key={dIdx}
+                    className="inline-flex items-center rounded bg-white border border-green-200 px-1.5 py-0.5 text-[11px] font-medium text-green-800 leading-none"
+                  >
+                    {d.toLocaleDateString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      timeZone: "America/New_York",
+                    })}
+                  </span>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function isSessionUnavailable(session: Session): boolean {
@@ -162,6 +285,14 @@ export function ProgramPurchaseSection({
         <p className="text-sm text-gray-500 mt-1 font-medium">{duration}</p>
       </div>
 
+      {isSessionSelected &&
+        selectedSessionMeta?.schedule &&
+        selectedSessionMeta.schedule.length > 0 && (
+          <CompactMobileSessionSchedule
+            schedule={selectedSessionMeta.schedule}
+          />
+        )}
+
       <div className="mb-5">
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
@@ -188,7 +319,11 @@ export function ProgramPurchaseSection({
                       key={session.id}
                       value={session.id}
                       disabled={unavailable}
-                      className={unavailable ? "text-gray-400" : ""}
+                      className={
+                        unavailable
+                          ? "text-gray-400 cursor-not-allowed data-[disabled]:pointer-events-auto data-[disabled]:cursor-not-allowed focus:bg-transparent focus:text-gray-400"
+                          : ""
+                      }
                     >
                       {session.name}
                       {isStarted && " (Started)"}

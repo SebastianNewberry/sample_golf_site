@@ -20,6 +20,16 @@ export interface ValidationResult {
   priceUpdates?: PriceUpdate[];
 }
 
+function parseSlotsFromMetadata(metadata?: string | null): Array<{
+  date: string;
+  startTime: string;
+  endTime: string;
+}> {
+  if (!metadata) return [];
+  const slotData = JSON.parse(metadata);
+  return slotData.slots || (slotData.date ? [slotData] : []);
+}
+
 export async function validateCartAvailability(
   items: any[],
   excludeCheckoutId?: string,
@@ -43,14 +53,50 @@ export async function validateCartAvailability(
     Awaited<ReturnType<typeof getProgramById>>
   >();
 
+  const getCachedProgram = async (programId: string) => {
+    let programData = programCache.get(programId);
+    if (programData === undefined) {
+      programData = await getProgramById(programId);
+      programCache.set(programId, programData);
+    }
+    return programData;
+  };
+
+  // Aggregate total requested quantities in the cart per session/slot
+  const requestedBySessionId = new Map<string, number>();
+  const requestedBySeriesSlot = new Map<string, number>();
+
+  for (const item of items) {
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const programData = await getCachedProgram(item.programId);
+    const isSeries = programData?.schedulingType === "series";
+
+    if (isSeries && item.programSessionId && item.metadata) {
+      try {
+        const slots = parseSlotsFromMetadata(item.metadata);
+        for (const slot of slots) {
+          const key = `${item.programSessionId}|${slot.date}|${slot.startTime}`;
+          requestedBySeriesSlot.set(
+            key,
+            (requestedBySeriesSlot.get(key) ?? 0) + qty,
+          );
+        }
+      } catch {
+        // Handled in the validation loop below
+      }
+    } else if (item.programSessionId && !isSeries) {
+      requestedBySessionId.set(
+        item.programSessionId,
+        (requestedBySessionId.get(item.programSessionId) ?? 0) + qty,
+      );
+    }
+  }
+
   for (const item of items) {
     if (errors[item.id]) continue;
 
-    let programData = programCache.get(item.programId);
-    if (programData === undefined) {
-      programData = await getProgramById(item.programId);
-      programCache.set(item.programId, programData);
-    }
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const programData = await getCachedProgram(item.programId);
 
     const isSeries = programData?.schedulingType === "series";
     const isAppointment =
@@ -60,8 +106,7 @@ export async function validateCartAvailability(
 
     if (item.metadata) {
       try {
-        const slotData = JSON.parse(item.metadata);
-        const slots = slotData.slots || (slotData.date ? [slotData] : []);
+        const slots = parseSlotsFromMetadata(item.metadata);
 
         if (isSeries) {
           const capacity = programData?.seriesCapacityPerSlot || 999;
@@ -72,45 +117,54 @@ export async function validateCartAvailability(
               slot.date,
               slot.startTime,
             );
+            const slotKey = `${item.programSessionId}|${slot.date}|${slot.startTime}`;
+            const requestedCount = requestedBySeriesSlot.get(slotKey) ?? qty;
+
             if (enrolledCount >= capacity) {
               isValid = false;
               errors[item.id] =
                 `The session on ${slot.date} at ${formatTime12h(slot.startTime)} is full (${capacity}/${capacity} spots taken).`;
               break;
+            } else if (enrolledCount + requestedCount > capacity) {
+              const spotsLeft = Math.max(0, capacity - enrolledCount);
+              isValid = false;
+              errors[item.id] =
+                `Only ${spotsLeft} ${spotsLeft === 1 ? "spot is" : "spots are"} available on ${slot.date} at ${formatTime12h(slot.startTime)}, but your cart requests ${requestedCount}.`;
+              break;
             }
           }
         } else if (slots.length > 0 && isAppointment) {
           for (const slot of slots) {
-              const startDate = fromZonedTime(
-                `${slot.date} ${slot.startTime}`,
-                "America/New_York",
-              );
-              const endDate = fromZonedTime(
-                `${slot.date} ${slot.endTime}`,
-                "America/New_York",
-              );
+            const startDate = fromZonedTime(
+              `${slot.date} ${slot.startTime}`,
+              "America/New_York",
+            );
+            const endDate = fromZonedTime(
+              `${slot.date} ${slot.endTime}`,
+              "America/New_York",
+            );
 
-              const availability = await checkTimeSlotAvailability(
-                startDate,
-                endDate,
-                undefined,
-                excludeCheckoutId,
-              );
+            const availability = await checkTimeSlotAvailability(
+              startDate,
+              endDate,
+              undefined,
+              excludeCheckoutId,
+            );
 
-              if (!availability.available) {
-                isValid = false;
-                const timeStr = `${slot.date} at ${formatTime12h(slot.startTime)}`;
+            if (!availability.available) {
+              isValid = false;
+              const timeStr = `${slot.date} at ${formatTime12h(slot.startTime)}`;
 
-                if (availability.reason === "hold_active") {
-                  errors[item.id] =
-                    `The slot on ${timeStr} is currently being purchased by another customer. Please try again in 15 minutes.`;
-                } else {
-                  errors[item.id] =
-                    `The slot on ${timeStr} is no longer available.`;
-                }
-                break;
+              if (availability.reason === "hold_active") {
+                errors[item.id] =
+                  `The slot on ${timeStr} is currently being purchased by another customer. Please try again in 15 minutes.`;
+              } else {
+                errors[item.id] =
+                  `The slot on ${timeStr} is no longer available.`;
               }
+              break;
             }
+          }
         }
       } catch (e) {
         console.error("Error parsing metadata during validation", e);
@@ -125,10 +179,17 @@ export async function validateCartAvailability(
         item.programSessionId,
         excludeCheckoutId,
       );
-      if (!capacityCheck.available) {
+      const requestedCount =
+        requestedBySessionId.get(item.programSessionId) ?? qty;
+
+      if (!capacityCheck.available || capacityCheck.remaining <= 0) {
         isValid = false;
         errors[item.id] =
           `This session is full (remaining: ${capacityCheck.remaining}).`;
+      } else if (requestedCount > capacityCheck.remaining) {
+        isValid = false;
+        errors[item.id] =
+          `Only ${capacityCheck.remaining} ${capacityCheck.remaining === 1 ? "spot is" : "spots are"} available for this session, but your cart requests ${requestedCount}.`;
       }
     }
   }

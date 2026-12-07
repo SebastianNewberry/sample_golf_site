@@ -10,7 +10,9 @@ import {
   juniorProgramRegistration,
 } from "@/db/schema";
 import { eq, and, asc, isNull, inArray, or, gt, sql } from "drizzle-orm";
+import { fromZonedTime } from "date-fns-tz";
 import { checkTimeSlotAvailability } from "./bookings";
+import { getSlotEnrollmentCount } from "./programs";
 import { cartItemLineTotal } from "@/lib/pricing-options";
 
 /**
@@ -57,6 +59,7 @@ export async function getCartWithItems(sessionId: string) {
         imageUrl: program.imageUrl,
         schedulingType: program.schedulingType,
         pricingOptions: program.pricingOptions,
+        seriesCapacityPerSlot: program.seriesCapacityPerSlot,
       },
       session: {
         id: programSession.id,
@@ -157,9 +160,52 @@ export async function getCartWithItems(sessionId: string) {
     });
   }
 
-  // Check availability for Private Instruction items
+  // Check availability for Private Instruction, Series, and Group Session items
   for (const item of items) {
-    if (item.metadata && !item.session) {
+    const isSeries = item.program?.schedulingType === "series";
+
+    if (isSeries && item.programSessionId && item.metadata) {
+      try {
+        const slotData = JSON.parse(item.metadata);
+        const slots: Array<{ date: string; startTime: string; endTime: string }> =
+          slotData.slots || (slotData.date ? [slotData] : []);
+        const capacity = item.program?.seriesCapacityPerSlot || 999;
+
+        let minRemaining = Infinity;
+        for (const slot of slots) {
+          const enrolledCount = await getSlotEnrollmentCount(
+            item.programSessionId,
+            slot.date,
+            slot.startTime,
+          );
+          const remaining = Math.max(0, capacity - enrolledCount);
+          if (remaining < minRemaining) {
+            minRemaining = remaining;
+          }
+        }
+
+        const maxQuantity = Number.isFinite(minRemaining) ? minRemaining : capacity;
+        const isSoldOut = maxQuantity === 0;
+        const hasInsufficientQuantity = item.quantity > maxQuantity;
+
+        if (isSoldOut || hasInsufficientQuantity) {
+          (item as any).availability = {
+            isAvailable: false,
+            maxQuantity,
+            error: isSoldOut ? "Sold Out" : `Only ${maxQuantity} available`,
+          };
+        } else {
+          (item as any).availability = { isAvailable: true, maxQuantity };
+        }
+      } catch (error) {
+        console.error("Error checking series slot availability", error);
+        (item as any).availability = {
+          isAvailable: false,
+          maxQuantity: 0,
+          error: "Error validating slot.",
+        };
+      }
+    } else if (item.metadata && !item.session) {
       try {
         const slotData = JSON.parse(item.metadata);
         const slots = slotData.slots || (slotData.date ? [slotData] : []);
@@ -167,21 +213,14 @@ export async function getCartWithItems(sessionId: string) {
         for (const slot of slots) {
           const dateStr =
             typeof slot.date === "string" ? slot.date.split("T")[0] : "";
-          const baseDate = dateStr.includes("-")
-            ? new Date(
-                Number(dateStr.split("-")[0]),
-                Number(dateStr.split("-")[1]) - 1,
-                Number(dateStr.split("-")[2]),
-              )
-            : new Date(slot.date);
-          const [startH, startM] = slot.startTime.split(":").map(Number);
-          const [endH, endM] = slot.endTime.split(":").map(Number);
-
-          const startDate = new Date(baseDate);
-          startDate.setHours(startH, startM, 0, 0);
-
-          const endDate = new Date(baseDate);
-          endDate.setHours(endH, endM, 0, 0);
+          const startDate = fromZonedTime(
+            `${dateStr} ${slot.startTime}`,
+            "America/New_York",
+          );
+          const endDate = fromZonedTime(
+            `${dateStr} ${slot.endTime}`,
+            "America/New_York",
+          );
 
           // Check availability
           const availability = await checkTimeSlotAvailability(
@@ -190,9 +229,6 @@ export async function getCartWithItems(sessionId: string) {
           );
 
           if (!availability.available) {
-            // Attach availability status to the item
-            // We need to extend the type returned or just attach it as a property
-            // Since we are returning raw DB result + extras, we can cast or just assign
             (item as any).availability = {
               isAvailable: false,
               error:
@@ -215,22 +251,20 @@ export async function getCartWithItems(sessionId: string) {
           error: "Error validating slot.",
         };
       }
-    } else {
-      // For session based items, we already did logic above, but let's standardize the availability object
-      if (item.session) {
-        const enrolled = item.session.enrolledCount ?? 0;
-        const maxQuantity = Math.max(0, item.session.capacity - enrolled);
-        const isSoldOut = maxQuantity === 0;
-        const hasInsufficientQuantity = item.quantity > maxQuantity;
+    } else if (item.session) {
+      const enrolled = item.session.enrolledCount ?? 0;
+      const maxQuantity = Math.max(0, item.session.capacity - enrolled);
+      const isSoldOut = maxQuantity === 0;
+      const hasInsufficientQuantity = item.quantity > maxQuantity;
 
-        if (isSoldOut || hasInsufficientQuantity) {
-          (item as any).availability = {
-            isAvailable: false,
-            error: isSoldOut ? "Sold Out" : `Only ${maxQuantity} available`,
-          };
-        } else {
-          (item as any).availability = { isAvailable: true };
-        }
+      if (isSoldOut || hasInsufficientQuantity) {
+        (item as any).availability = {
+          isAvailable: false,
+          maxQuantity,
+          error: isSoldOut ? "Sold Out" : `Only ${maxQuantity} available`,
+        };
+      } else {
+        (item as any).availability = { isAvailable: true, maxQuantity };
       }
     }
   }
