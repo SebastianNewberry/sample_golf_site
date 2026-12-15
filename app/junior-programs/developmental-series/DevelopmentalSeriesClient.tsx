@@ -1,7 +1,7 @@
 "use client";
 import { motion, AnimatePresence } from "motion/react";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import {
   CheckCircle2,
   Phone,
@@ -19,6 +19,8 @@ import {
   type CartButtonStatus,
 } from "@/app/components/CartButtonLabel";
 import {
+  getAddToCartButtonClass,
+  getBuyNowButtonClass,
   programCardImageClass,
   programCardImageContainer,
   programCardImageFrame,
@@ -33,6 +35,7 @@ import {
 } from "@/app/components/SeriesCalendar";
 import { Button } from "@/components/ui/button";
 import { format } from "date-fns";
+import { normalizeDateString } from "@/lib/session-schedule";
 import { ProgramSession } from "@/db/schema";
 import { ProgramPageTitle } from "@/app/components/ProgramPageTitle";
 import { ProgramSidebarHeader } from "@/app/components/ProgramSidebarHeader";
@@ -40,6 +43,7 @@ import { ProgramSidebarNav } from "@/app/components/ProgramSidebarNav";
 import { useProgramSidebarNav } from "@/lib/use-program-sidebar-nav";
 import { SessionSchedulePanel } from "@/app/components/SessionSchedulePanel";
 import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
+import { MobileProgramStickyBar } from "@/app/components/MobileProgramStickyBar";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
 import {
   getPurchaseBlockReason,
@@ -92,19 +96,29 @@ export function DevelopmentalSeriesClient({
   const [selectedSessionCount, setSelectedSessionCount] = useState<number>(1);
   const [selectedSlots, setSelectedSlots] = useState<SeriesSlot[]>([]);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const bookingSectionRef = useRef<HTMLDivElement>(null);
   const { showNav, toggleNav } = useProgramSidebarNav();
   const { isIdActive } = useProgramVisibility();
   const isProgramActive = isIdActive(program.id);
 
-  // The first active session is the current series
+  // Only select an ACTIVE session (never fall back to an inactive session!)
   const activeSession = useMemo(() => {
-    return sessions.find((s) => s.isActive) || sessions[0];
+    return sessions.find((s) => s.isActive) ?? null;
   }, [sessions]);
 
   const { items } = useCart();
 
   // Parse pricing options (already parsed from server)
   const pricingOptions = program.pricingOptions || [];
+
+  const stickyPriceLabel = useMemo(() => {
+    if (selectedPrice > 0) return `$${selectedPrice}`;
+    const prices = pricingOptions
+      .map((p: any) => Number(p.price))
+      .filter((n: number) => Number.isFinite(n) && n > 0);
+    if (prices.length > 0) return `From $${Math.min(...prices)}`;
+    return "Series Packages";
+  }, [selectedPrice, pricingOptions]);
 
   // Max slots based on selected package
   const maxSlots = selectedSessionCount || 1;
@@ -135,14 +149,14 @@ export function DevelopmentalSeriesClient({
       return schedule
         .map(
           (entry: { date: string; startTime: string; endTime: string }) => ({
-            date: entry.date,
+            date: normalizeDateString(entry.date),
             startTime: entry.startTime,
             endTime: entry.endTime,
           }),
         )
         .filter((slot) => {
           // Filter out past slots
-          const [y, m, d] = slot.date.split('-').map(Number);
+          const [y, m, d] = slot.date.split("-").map(Number);
           const slotDate = new Date(y, m - 1, d);
           const [h, min] = slot.startTime.split(":").map(Number);
           slotDate.setHours(h, min, 0, 0);
@@ -154,28 +168,67 @@ export function DevelopmentalSeriesClient({
     }
   }, [activeSession]);
 
-  // Build slot capacity map
+  // Count how many seats for each slot are already in the user's cart
+  const inCartCountBySlot = useMemo<Record<string, number>>(() => {
+    const counts: Record<string, number> = {};
+    for (const item of items) {
+      if (item.programId !== program.id) continue;
+      if (activeSession && item.programSessionId && item.programSessionId !== activeSession.id) {
+        continue;
+      }
+      if (!item.metadata) continue;
+      try {
+        const data = JSON.parse(item.metadata);
+        const itemSlots: SeriesSlot[] = Array.isArray(data.slots)
+          ? data.slots
+          : data.date && data.startTime
+            ? [{ date: data.date, startTime: data.startTime, endTime: data.endTime || "" }]
+            : [];
+        for (const s of itemSlots) {
+          if (!s.date || !s.startTime) continue;
+          const key = `${normalizeDateString(s.date)}|${s.startTime}`;
+          counts[key] = (counts[key] ?? 0) + (item.quantity || 1);
+        }
+      } catch (e) {
+        console.error("Failed to parse cart item metadata", e);
+      }
+    }
+    return counts;
+  }, [items, program.id, activeSession]);
+
+  // Build slot capacity map (accounts for DB enrollments + items already in user's cart)
   const slotCapacities = useMemo<Record<string, SlotCapacity>>(() => {
     if (!activeSession) return {};
 
     const enrollments = slotEnrollmentData[activeSession.id] || [];
-    const capacity = program.seriesCapacityPerSlot || 999;
+    const capacity =
+      program.seriesCapacityPerSlot != null
+        ? program.seriesCapacityPerSlot
+        : activeSession.capacity;
 
     const result: Record<string, SlotCapacity> = {};
 
     // Initialize all available slots with 0 enrolled
     for (const slot of availableSlots) {
       const key = `${slot.date}|${slot.startTime}`;
-      result[key] = { enrolled: 0, capacity };
+      result[key] = {
+        enrolled: 0,
+        capacity,
+        inCart: inCartCountBySlot[key] ?? 0,
+      };
     }
 
-    // Overlay actual enrollment data
+    // Overlay actual DB enrollment data
     for (const enrollment of enrollments) {
-      const key = `${enrollment.slotDate}|${enrollment.slotStartTime}`;
+      const key = `${normalizeDateString(enrollment.slotDate)}|${enrollment.slotStartTime}`;
       if (result[key]) {
         result[key].enrolled = enrollment.enrolledCount;
       } else {
-        result[key] = { enrolled: enrollment.enrolledCount, capacity };
+        result[key] = {
+          enrolled: enrollment.enrolledCount,
+          capacity,
+          inCart: inCartCountBySlot[key] ?? 0,
+        };
       }
     }
 
@@ -185,6 +238,7 @@ export function DevelopmentalSeriesClient({
     slotEnrollmentData,
     availableSlots,
     program.seriesCapacityPerSlot,
+    inCartCountBySlot,
   ]);
 
   // Calculate slots currently in the cart for this program
@@ -198,7 +252,10 @@ export function DevelopmentalSeriesClient({
         try {
           if (item.metadata) {
             const data = JSON.parse(item.metadata);
-            return (data.slots || []).map((s: SeriesSlot) => s);
+            return (data.slots || []).map((s: SeriesSlot) => ({
+              ...s,
+              date: normalizeDateString(s.date),
+            }));
           }
         } catch (e) {
           console.error("Failed to parse cart item metadata", e);
@@ -242,7 +299,14 @@ export function DevelopmentalSeriesClient({
 
   // Cart Actions
   const handleAddToCart = async () => {
-    if (isAddingToCart || selectedSlots.length === 0 || !selectedPackageId) return;
+    if (
+      isAddingToCart ||
+      selectedSlots.length !== maxSlots ||
+      !selectedPackageId ||
+      !activeSession
+    ) {
+      return;
+    }
 
     const metadata = JSON.stringify({
       packageId: selectedPackageId,
@@ -260,7 +324,7 @@ export function DevelopmentalSeriesClient({
 
     const result = await addItem({
       programId: program.id,
-      programSessionId: activeSession?.id,
+      programSessionId: activeSession.id,
       registrationType: "junior",
       price: selectedPrice,
       metadata,
@@ -271,11 +335,24 @@ export function DevelopmentalSeriesClient({
       setShowSuccess(true);
       setSelectedSlots([]);
       setTimeout(() => setShowSuccess(false), 3000);
+    } else {
+      alert(
+        result.error ||
+          "Could not add to cart — one or more selected slots may now be full.",
+      );
+      router.refresh();
     }
   };
 
   const handleBuyNow = async () => {
-    if (isAddingToCart || selectedSlots.length === 0 || !selectedPackageId) return;
+    if (
+      isAddingToCart ||
+      selectedSlots.length !== maxSlots ||
+      !selectedPackageId ||
+      !activeSession
+    ) {
+      return;
+    }
 
     setIsBuyNowLoading(true);
 
@@ -295,7 +372,7 @@ export function DevelopmentalSeriesClient({
 
     const result = await addToCart({
       programId: program.id,
-      programSessionId: activeSession?.id,
+      programSessionId: activeSession.id,
       registrationType: "junior",
       price: selectedPrice,
       metadata,
@@ -307,22 +384,23 @@ export function DevelopmentalSeriesClient({
       router.push("/cart");
     } else {
       setIsBuyNowLoading(false);
+      alert(
+        result.error ||
+          "Could not complete selection — one or more selected slots may now be full.",
+      );
+      router.refresh();
     }
   };
 
-  // Count slots that are not full and not already in the cart
+  // Count slots that still have remaining capacity (accounting for DB enrollments + cart items)
   const bookableSlotsCount = useMemo(() => {
     return availableSlots.filter((slot) => {
-      const isInCart = cartSlots.some(
-        (c) => c.date === slot.date && c.startTime === slot.startTime,
-      );
-      if (isInCart) return false;
       const key = `${slot.date}|${slot.startTime}`;
       const cap = slotCapacities[key];
-      if (cap && cap.enrolled >= cap.capacity) return false;
+      if (cap && cap.enrolled + (cap.inCart ?? 0) >= cap.capacity) return false;
       return true;
     }).length;
-  }, [availableSlots, cartSlots, slotCapacities]);
+  }, [availableSlots, slotCapacities]);
 
   const noBookableSessions = bookableSlotsCount === 0;
 
@@ -414,11 +492,16 @@ export function DevelopmentalSeriesClient({
             <SessionCalendar
               embedded
               hideSessionCount
-              schedule={availableSlots.map((s) => ({
-                date: s.date,
-                startTime: s.startTime,
-                endTime: s.endTime,
-              }))}
+              schedule={availableSlots
+                .filter((s) => {
+                  const cap = slotCapacities[`${s.date}|${s.startTime}`];
+                  return !cap || cap.enrolled + (cap.inCart ?? 0) < cap.capacity;
+                })
+                .map((s) => ({
+                  date: s.date,
+                  startTime: s.startTime,
+                  endTime: s.endTime,
+                }))}
             />
           </SessionSchedulePanel>
       </div>
@@ -468,6 +551,7 @@ export function DevelopmentalSeriesClient({
                 </p>
               </div>
 
+              <div ref={bookingSectionRef} className="scroll-mt-20">
               {/* Step 1: Select Package */}
               <div className="mb-10">
                 <h3 className="text-base font-bold text-gray-800 mb-4 flex items-center gap-2">
@@ -596,37 +680,35 @@ export function DevelopmentalSeriesClient({
                       Checkout
                     </h3>
 
-                    <div data-program-reveal className="space-y-3">
-                      <DisabledActionTooltip reason={cartBlockReason}>
-                        <button
-                          disabled={Boolean(purchaseBlockReason) || isBuyNowLoading}
-                          onClick={handleBuyNow}
-                          className={`w-full py-3 font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center gap-2 ${
-                            purchaseBlockReason || isBuyNowLoading
-                              ? "bg-gray-200 text-gray-400 cursor-not-allowed"
-                              : "bg-orange-500 hover:bg-orange-600 hover:shadow-lg text-white cursor-pointer"
-                          } ${cartBlockReason ? "pointer-events-none" : ""}`}
-                        >
-                          <CreditCard className="w-5 h-5" />
-                          {`BUY NOW ${!purchaseBlockReason && selectedPrice > 0 ? `- $${selectedPrice}` : ""}`}
-                        </button>
-                      </DisabledActionTooltip>
+                    <div data-program-reveal className="space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <DisabledActionTooltip reason={cartBlockReason}>
+                          <button
+                            disabled={Boolean(cartBlockReason) || isBuyNowLoading || isAddingToCart}
+                            onClick={handleAddToCart}
+                            aria-busy={isAddingToCart}
+                            className={`${getAddToCartButtonClass(
+                              Boolean(cartBlockReason) ||
+                                isBuyNowLoading ||
+                                isAddingToCart,
+                            )} ${cartBlockReason ? "pointer-events-none" : ""}`}
+                          >
+                            Add to Cart
+                          </button>
+                        </DisabledActionTooltip>
 
-                      <DisabledActionTooltip reason={cartBlockReason}>
-                        <button
-                          disabled={Boolean(cartBlockReason) || isBuyNowLoading || isAddingToCart}
-                          onClick={handleAddToCart}
-                          aria-busy={isAddingToCart}
-                          className={`w-full py-3 font-bold text-sm border-2 rounded-xl transition-colors flex items-center justify-center gap-2 ${
-                            cartBlockReason || isBuyNowLoading || isAddingToCart
-                              ? "bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed"
-                              : "bg-green-50 text-green-700 border-green-600 hover:bg-green-200 hover:border-green-700 cursor-pointer"
-                          } ${cartBlockReason ? "pointer-events-none" : ""}`}
-                        >
-                          <ShoppingCart className="w-5 h-5" />
-                          ADD TO CART
-                        </button>
-                      </DisabledActionTooltip>
+                        <DisabledActionTooltip reason={cartBlockReason}>
+                          <button
+                            disabled={Boolean(purchaseBlockReason) || isBuyNowLoading}
+                            onClick={handleBuyNow}
+                            className={`${getBuyNowButtonClass(
+                              Boolean(purchaseBlockReason) || isBuyNowLoading,
+                            )} ${cartBlockReason ? "pointer-events-none" : ""}`}
+                          >
+                            Buy Now
+                          </button>
+                        </DisabledActionTooltip>
+                      </div>
 
                       {showSuccess && (
                         <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
@@ -662,6 +744,7 @@ export function DevelopmentalSeriesClient({
                   </a>
                 </div>
               </div>
+              </div>
             </div>
           </div>
         </div>
@@ -674,6 +757,14 @@ export function DevelopmentalSeriesClient({
           details={program.details}
         />
       </div>
+
+      <MobileProgramStickyBar
+        targetRef={bookingSectionRef}
+        priceLabel={stickyPriceLabel}
+        sublabel="Junior Developmental Series"
+        ctaLabel="Select Package & Dates"
+        enabled={isProgramActive && !noBookableSessions && pricingOptions.length > 0}
+      />
     </div>
   );
 }

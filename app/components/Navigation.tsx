@@ -100,8 +100,16 @@ const tapProps = {
 export default function Navigation() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const [mobileNavHidden, setMobileNavHidden] = useState(false);
-  const [isScrolled, setIsScrolled] = useState(false);
+  // "docked": natural in-flow full-height bar at top (scrolls off-screen naturally without shrinking)
+  // "floating-hidden": fixed compact bar tucked off-screen above viewport
+  // "floating-visible": fixed compact bar revealed on scroll-up (regains full height 1:1 over top 28px)
+  const [navMode, setNavMode] = useState<
+    "docked" | "floating-hidden" | "floating-visible"
+  >("docked");
+  const [canAnimateTransform, setCanAnimateTransform] = useState(false);
+  const navModeRef = useRef(navMode);
+  navModeRef.current = navMode;
+  const navRef = useRef<HTMLElement>(null);
   const lastScrollYRef = useRef(0);
   const prevCartTriggerRef = useRef<number | null>(null);
   const { cartAnimationTrigger } = useCart();
@@ -109,34 +117,122 @@ export default function Navigation() {
     null,
   );
 
-  // Reveal mobile navbar on route change or when hamburger menu opens
+  // Enable smooth slide transform on the frame after arming the floating bar off-screen
   useEffect(() => {
-    setMobileNavHidden(false);
+    if (navMode === "docked") {
+      setCanAnimateTransform(false);
+      return;
+    }
+    const rafId = requestAnimationFrame(() => {
+      setCanAnimateTransform(true);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [navMode]);
+
+  // Reset / reveal navbar on route change or when mobile hamburger menu opens
+  useEffect(() => {
+    if (open) {
+      if (navModeRef.current === "floating-hidden") {
+        setNavMode("floating-visible");
+      }
+      return;
+    }
+    if (window.scrollY <= 1) {
+      setNavMode("docked");
+    }
   }, [pathname, open]);
 
-  // Reveal mobile navbar whenever an item is added to the cart
+  // Reveal compact navbar whenever an item is added to the cart (if scrolled down at all)
   useEffect(() => {
     if (prevCartTriggerRef.current === null) {
       prevCartTriggerRef.current = cartAnimationTrigger;
       return;
     }
     if (cartAnimationTrigger > prevCartTriggerRef.current) {
-      setMobileNavHidden(false);
+      const currentY = Math.max(0, window.scrollY);
+      if (currentY > 16) {
+        const nav = navRef.current;
+        if (nav) {
+          const isDesktop = window.innerWidth >= 1280;
+          const shrink = isDesktop ? 28 : 0;
+          nav.style.setProperty("--nav-desktop-h", `${88 - shrink}px`);
+          nav.style.setProperty(
+            "--nav-logo-h",
+            `${48 - (shrink / 28) * 10}px`,
+          );
+          nav.style.setProperty("--nav-shadow", "1");
+        }
+        if (navModeRef.current !== "floating-visible") {
+          navModeRef.current = "floating-visible";
+          setNavMode("floating-visible");
+        }
+      }
     }
     prevCartTriggerRef.current = cartAnimationTrigger;
   }, [cartAnimationTrigger]);
 
-  // Smart mobile sticky navbar: hide on scroll down, reveal on scroll up
+  // Scroll behavior:
+  // - Scrolling down from top: stays "docked" (full height, scrolls naturally off-screen — never shrinks)
+  // - Past navbar height: silently arms "floating-hidden" off-screen at compact height
+  // - Scrolling up: slides in "floating-visible" at compact height with shadow
+  // - Reaching top while floating: shadow fades 1->0 (52..28px), height regains 60->88px 1:1 (28..0px), docks seamlessly at y=0
   useEffect(() => {
-    lastScrollYRef.current = window.scrollY;
-    setIsScrolled(window.scrollY > 8);
+    const syncNavVars = (
+      currentY: number,
+      mode: "docked" | "floating-hidden" | "floating-visible",
+    ) => {
+      const nav = navRef.current;
+      if (!nav) return;
+
+      const isDesktop = window.innerWidth >= 1280;
+
+      if (mode === "docked") {
+        nav.style.setProperty("--nav-desktop-h", "88px");
+        nav.style.setProperty("--nav-logo-h", "48px");
+        nav.style.setProperty("--nav-shadow", "0");
+        return;
+      }
+
+      // Floating mode: compact (60px) while mid-page; smoothly regains full 88px 1:1 over y=28..0
+      const shrink = isDesktop ? Math.min(28, Math.max(0, currentY)) : 0;
+      const desktopHeight = 88 - shrink;
+      const logoHeight = 48 - (shrink / 28) * 10;
+
+      const shadowStart = isDesktop ? 28 : 0;
+      const shadowOpacity = Math.min(
+        1,
+        Math.max(0, (currentY - shadowStart) / 24),
+      );
+
+      nav.style.setProperty("--nav-desktop-h", `${desktopHeight}px`);
+      nav.style.setProperty("--nav-logo-h", `${logoHeight}px`);
+      nav.style.setProperty("--nav-shadow", shadowOpacity.toFixed(3));
+    };
+
+    const initialY = Math.max(0, window.scrollY);
+    lastScrollYRef.current = initialY;
+    syncNavVars(initialY, navModeRef.current);
 
     const handleScroll = () => {
       const currentY = Math.max(0, window.scrollY);
-      setIsScrolled(currentY > 8);
+      const isDesktop = window.innerWidth >= 1280;
+      const fullHeight = isDesktop ? 89 : 61;
+      const armThreshold = fullHeight + 24;
+      const mode = navModeRef.current;
 
-      if (open || currentY <= 16) {
-        setMobileNavHidden(false);
+      // Back at the very top: seamlessly dock back into natural full-height bar
+      if (currentY <= 1) {
+        if (mode !== "docked") {
+          navModeRef.current = "docked";
+          setNavMode("docked");
+        }
+        syncNavVars(0, "docked");
+        lastScrollYRef.current = 0;
+        return;
+      }
+
+      if (open) {
+        syncNavVars(currentY, mode);
         lastScrollYRef.current = currentY;
         return;
       }
@@ -146,6 +242,33 @@ export default function Navigation() {
         window.innerHeight + currentY >=
         document.documentElement.scrollHeight - 8;
       if (atBottom) {
+        syncNavVars(currentY, mode);
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      // While docked, never shrink — just wait until the full bar has scrolled completely off-screen
+      if (mode === "docked") {
+        if (currentY > armThreshold) {
+          navModeRef.current = "floating-hidden";
+          setNavMode("floating-hidden");
+          syncNavVars(currentY, "floating-hidden");
+        } else {
+          syncNavVars(currentY, "docked");
+        }
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      // Already in floating mode: keep vars synced 1:1 with scroll
+      syncNavVars(currentY, mode);
+
+      // Always keep visible once we're back within the top bar zone so it smoothly docks
+      if (currentY <= fullHeight) {
+        if (mode !== "floating-visible") {
+          navModeRef.current = "floating-visible";
+          setNavMode("floating-visible");
+        }
         lastScrollYRef.current = currentY;
         return;
       }
@@ -153,16 +276,26 @@ export default function Navigation() {
       const delta = currentY - lastScrollYRef.current;
       if (Math.abs(delta) < 12) return;
 
-      if (delta > 0 && currentY > 72) {
-        setMobileNavHidden(true);
-      } else if (delta < 0) {
-        setMobileNavHidden(false);
+      if (delta > 0 && mode !== "floating-hidden") {
+        navModeRef.current = "floating-hidden";
+        setNavMode("floating-hidden");
+      } else if (delta < 0 && mode !== "floating-visible") {
+        navModeRef.current = "floating-visible";
+        setNavMode("floating-visible");
       }
       lastScrollYRef.current = currentY;
     };
 
+    const handleResize = () => {
+      syncNavVars(Math.max(0, window.scrollY), navModeRef.current);
+    };
+
     window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
+    window.addEventListener("resize", handleResize, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("resize", handleResize);
+    };
   }, [open]);
   const { isHrefActive, firstActiveHref } = useProgramVisibility();
   const visibleAdultPrograms = adultPrograms.filter((program) =>
@@ -237,28 +370,44 @@ export default function Navigation() {
   const isGiftCardsActive = pathname === "/gift-cards";
 
   return (
-    <nav
-      className={`sticky top-0 z-50 w-full border-b border-gray-300 bg-gray-200/95 backdrop-blur-sm py-1.5 transition-transform duration-200 ease-out xl:relative xl:translate-y-0 xl:bg-gray-200 xl:py-3 ${
-        mobileNavHidden ? "-translate-y-full" : "translate-y-0"
-      } ${isScrolled ? "shadow-md xl:shadow-none" : ""}`}
-    >
-      <div className="container mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Compact height on mobile, standard height on desktop */}
-        <div className="flex h-12 min-h-12 shrink-0 items-center justify-between xl:h-16 xl:min-h-16">
-          {/* Logo */}
-          <div className="flex w-full items-center justify-between gap-3 xl:w-auto">
-            <Link
-              href="/"
-              className="group flex max-h-full shrink-0 items-center gap-2"
-            >
-              <Image
-                src={logo}
-                alt="Toski Golf Academy"
-                className="h-9 w-auto max-h-9 max-w-[138px] object-contain object-left sm:h-10 sm:max-h-10 sm:max-w-[155px] xl:h-12 xl:max-h-12 xl:max-w-[176px]"
-                sizes="(max-width: 639px) 138px, (max-width: 1279px) 155px, 176px"
-                priority
-              />
-            </Link>
+    <div className="relative h-[61px] xl:h-[89px] shrink-0">
+      <nav
+        ref={navRef}
+        style={{
+          boxShadow:
+            "0 4px 6px -1px rgb(0 0 0 / calc(0.1 * var(--nav-shadow, 0))), 0 2px 4px -2px rgb(0 0 0 / calc(0.1 * var(--nav-shadow, 0)))",
+        }}
+        className={`${
+          navMode === "docked"
+            ? "absolute top-0 inset-x-0 translate-y-0 bg-gray-200"
+            : `fixed top-0 inset-x-0 bg-gray-200/95 backdrop-blur-sm ${
+                canAnimateTransform
+                  ? "transition-transform duration-200 ease-out"
+                  : ""
+              } ${
+                navMode === "floating-hidden"
+                  ? "-translate-y-full"
+                  : "translate-y-0"
+              }`
+        } z-50 w-full border-b border-gray-300`}
+      >
+        <div className="container mx-auto px-4 sm:px-6 lg:px-8">
+          {/* 60px on mobile; on desktop scrolls 1:1 from 88px (top) -> 60px (scrolled) */}
+          <div className="flex h-[60px] shrink-0 items-center justify-between xl:h-[var(--nav-desktop-h,88px)]">
+            {/* Logo */}
+            <div className="flex w-full items-center justify-between gap-3 xl:w-auto">
+              <Link
+                href="/"
+                className="group flex max-h-full shrink-0 items-center gap-2"
+              >
+                <Image
+                  src={logo}
+                  alt="Toski Golf Academy"
+                  className="h-9 w-auto max-h-9 max-w-[138px] object-contain object-left sm:h-10 sm:max-h-10 sm:max-w-[155px] xl:h-[var(--nav-logo-h,48px)] xl:max-h-[var(--nav-logo-h,48px)] xl:max-w-[176px]"
+                  sizes="(max-width: 639px) 138px, (max-width: 1279px) 155px, 176px"
+                  priority
+                />
+              </Link>
             <div className="flex items-center gap-2 xl:hidden">
               <CartIcon disablePopup onNavigate={() => setOpen(false)} />
               <motion.button
@@ -293,12 +442,12 @@ export default function Navigation() {
               onMouseLeave={handleProgramsMenuLeave}
             >
             {visibleJuniorProgramLinks.length > 0 && (
-            <div className="relative">
+            <div className="relative flex">
               <Link
                 href={juniorProgramsHref}
                 onMouseEnter={() => openDesktopMenu("junior")}
                 onClick={handleDesktopLinkClick}
-                className={`inline-flex items-center gap-1 rounded-md px-4 py-2 text-sm font-bold cursor-pointer ${
+                className={`relative z-40 inline-flex items-center gap-1 rounded-md px-4 py-2 text-sm font-bold cursor-pointer ${
                   isJuniorProgramsActive ? "text-orange-600" : "text-gray-800"
                 } ${desktopMenu === "junior" ? "bg-gray-300" : "hover:bg-gray-300"}`}
               >
@@ -307,26 +456,26 @@ export default function Navigation() {
               <AnimatePresence>
                 {desktopMenu === "junior" && (
                   <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0, transition: { duration: 0.35 } }}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1, transition: { duration: 0.35 } }}
                     exit={{
                       opacity: 0,
-                      y: -6,
-                      ...(isMenuSwitchExit ? { pointerEvents: "none" as const } : {}),
+                      pointerEvents: "none",
                       transition: menuExitTransition,
                     }}
                     onMouseEnter={() => openDesktopMenu("junior")}
                     className="absolute top-full left-0 z-20 w-[800px] pt-2"
                   >
-                    <div className="rounded-xl bg-gray-200 p-4 shadow-lg ring ring-gray-300">
+                    <motion.div
+                      initial={{ y: -6 }}
+                      animate={{ y: 0, transition: { duration: 0.35 } }}
+                      exit={{ y: -6, transition: menuExitTransition }}
+                      className="rounded-xl bg-gray-200 p-4 shadow-lg ring ring-gray-300"
+                    >
                     <motion.div
                       initial={{ pointerEvents: "none" }}
                       animate={{ pointerEvents: "auto", transition: { delay: 0.35 } }}
-                      exit={
-                        isMenuSwitchExit
-                          ? { pointerEvents: "none", transition: { duration: 0 } }
-                          : undefined
-                      }
+                      exit={{ pointerEvents: "none", transition: { duration: 0 } }}
                       className="flex flex-col gap-5"
                     >
                       {/* Top Row - Program Links */}
@@ -438,7 +587,7 @@ export default function Navigation() {
                         </div>
                       </div>
                     </motion.div>
-                    </div>
+                    </motion.div>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -446,12 +595,12 @@ export default function Navigation() {
             )}
 
             {visibleAdultPrograms.length > 0 && (
-            <div className="relative">
+            <div className="relative flex">
               <Link
                 href={adultProgramsHref}
                 onMouseEnter={() => openDesktopMenu("adult")}
                 onClick={handleDesktopLinkClick}
-                className={`inline-flex items-center gap-1 rounded-md px-4 py-2 text-sm font-bold cursor-pointer ${
+                className={`relative z-40 inline-flex items-center gap-1 rounded-md px-4 py-2 text-sm font-bold cursor-pointer ${
                   isAdultProgramsActive ? "text-orange-600" : "text-gray-800"
                 } ${desktopMenu === "adult" ? "bg-gray-300" : "hover:bg-gray-300"}`}
               >
@@ -460,26 +609,26 @@ export default function Navigation() {
               <AnimatePresence>
                 {desktopMenu === "adult" && (
                   <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0, transition: { duration: 0.35 } }}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1, transition: { duration: 0.35 } }}
                     exit={{
                       opacity: 0,
-                      y: -6,
-                      ...(isMenuSwitchExit ? { pointerEvents: "none" as const } : {}),
+                      pointerEvents: "none",
                       transition: menuExitTransition,
                     }}
                     onMouseEnter={() => openDesktopMenu("adult")}
                     className="absolute top-full left-0 z-30 w-[520px] pt-2"
                   >
-                    <div className="rounded-xl bg-gray-200 p-4 shadow-lg ring ring-gray-300">
+                    <motion.div
+                      initial={{ y: -6 }}
+                      animate={{ y: 0, transition: { duration: 0.35 } }}
+                      exit={{ y: -6, transition: menuExitTransition }}
+                      className="rounded-xl bg-gray-200 p-4 shadow-lg ring ring-gray-300"
+                    >
                     <motion.ul
                       initial={{ pointerEvents: "none" }}
                       animate={{ pointerEvents: "auto", transition: { delay: 0.35 } }}
-                      exit={
-                        isMenuSwitchExit
-                          ? { pointerEvents: "none", transition: { duration: 0 } }
-                          : undefined
-                      }
+                      exit={{ pointerEvents: "none", transition: { duration: 0 } }}
                       className="grid grid-cols-2 gap-2"
                     >
                       {visibleAdultPrograms.map((program) => (
@@ -507,7 +656,7 @@ export default function Navigation() {
                         </li>
                       ))}
                     </motion.ul>
-                    </div>
+                    </motion.div>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -809,5 +958,6 @@ export default function Navigation() {
         </AnimatePresence>
       </div>
     </nav>
+    </div>
   );
 }

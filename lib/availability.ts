@@ -48,11 +48,11 @@ export function mergeSlotsToIntervals(slots: TimeSlot[]): Record<string, string[
     for (let i = 1; i < daySlots.length; i++) {
       const next = daySlots[i];
 
-      // Check continuity
-      // If next.startTime === currentEnd, we merge
-      // (Assuming 30 min slots, so adjacent means continuous)
-      if (next.startTime === currentEnd) {
-        currentEnd = next.endTime;
+      // Merge adjacent or overlapping intervals
+      if (next.startTime <= currentEnd) {
+        if (next.endTime > currentEnd) {
+          currentEnd = next.endTime;
+        }
       } else {
         // Gap found, push current and start new
         // Format: H:mm - H:mm (or AM/PM conversion later? The prompt asked for "10:30 to 11:30")
@@ -121,12 +121,6 @@ export function extractBookedSessions(sessions: any[]): BookedSession[] {
     } else {
       // If no schedule JSON, assume the session date/time itself is the booking
       // Convert UTC timestamps to EST "HH:mm" strings
-
-      console.log("dates is ", {
-        date: s.startDate, // UTC Date object
-        startTime: toESTTimeString(new Date(s.startDate)),
-        endTime: toESTTimeString(new Date(s.endDate)),
-      });
       return [
         {
           date: s.startDate, // UTC Date object

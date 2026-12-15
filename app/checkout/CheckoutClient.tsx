@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loadStripe } from "@stripe/stripe-js";
 import {
@@ -31,6 +32,7 @@ import { validateCartAvailability } from "@/app/actions/validation";
 import { EmbeddedPaymentForm } from "@/app/components/checkout/EmbeddedPaymentForm";
 import { verifyPaymentStatus } from "@/app/actions/verify-payment";
 import { formatPrice } from "@/lib/utils";
+import { cartItemLineTotal } from "@/lib/pricing-options";
 import { DiscountSection } from "@/app/components/cart/DiscountSection";
 import {
   InputOTP,
@@ -70,15 +72,16 @@ interface CartItemFormData {
   storageKey: string;
 }
 
-// Success component — verifies payment server-side before showing success
+// Success component — polls server-side checkout status cleanly until webhook settles
 function CheckoutSuccess() {
   const { clearCart } = useCart();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [verificationState, setVerificationState] = useState<
-    "verifying" | "verified" | "failed"
+    "verifying" | "verified" | "refunded" | "processing_timeout" | "failed"
   >("verifying");
   const [errorMessage, setErrorMessage] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     if (verificationState !== "verified") return;
@@ -89,42 +92,172 @@ function CheckoutSuccess() {
   }, [verificationState, clearCart, router]);
 
   useEffect(() => {
-    const verify = async () => {
-      const paymentIntentId = searchParams.get("payment_intent");
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
 
-      if (!paymentIntentId) {
-        // No payment_intent in URL — likely a direct navigation
-        // Still show success since Stripe already redirected here
-        setVerificationState("verified");
-        return;
-      }
+    const paymentIntentId = searchParams.get("payment_intent");
+    const skipPayment = searchParams.get("free") === "true";
 
+    if (!paymentIntentId) {
+      setVerificationState("verified");
+      return;
+    }
+
+    if (skipPayment) {
+      setVerificationState("verified");
+      return;
+    }
+
+    setVerificationState("verifying");
+
+    const MAX_ATTEMPTS = 20;
+    const POLL_INTERVAL_MS = 1500;
+
+    const pollOnce = async (attempt: number) => {
+      if (cancelled) return;
       try {
         const result = await verifyPaymentStatus(paymentIntentId);
+        if (cancelled) return;
+
         if (result.verified) {
           setVerificationState("verified");
-        } else {
-          setVerificationState("failed");
-          setErrorMessage(result.error || "Payment could not be verified.");
+          return;
         }
+
+        if (result.refunded) {
+          setVerificationState("refunded");
+          setErrorMessage(
+            result.error ||
+              "One or more items in your order were just booked by another customer. Your payment has been automatically refunded.",
+          );
+          return;
+        }
+
+        if (result.status === "processing") {
+          if (attempt + 1 < MAX_ATTEMPTS) {
+            timerId = setTimeout(() => {
+              void pollOnce(attempt + 1);
+            }, POLL_INTERVAL_MS);
+          } else {
+            setVerificationState("processing_timeout");
+          }
+          return;
+        }
+
+        setVerificationState("failed");
+        setErrorMessage(result.error || "Payment could not be verified.");
       } catch {
-        // If verification call itself fails, still show success
-        // (the webhook will handle the actual processing)
-        setVerificationState("verified");
+        if (cancelled) return;
+        setVerificationState("failed");
+        setErrorMessage(
+          "We could not confirm your registration status right now. Please check your email or contact us at (248) 563-3561.",
+        );
       }
     };
 
-    verify();
-  }, [searchParams]);
+    void pollOnce(0);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [searchParams, retryCount]);
 
   if (verificationState === "verifying") {
     return (
       <div className="text-center py-12">
         <Loader2 className="h-10 w-10 animate-spin text-green-600 mx-auto mb-4" />
         <h2 className="text-xl font-semibold text-gray-700">
-          Verifying your payment...
+          Finalizing your registration...
         </h2>
         <p className="text-gray-500 mt-2">This will only take a moment.</p>
+      </div>
+    );
+  }
+
+  if (verificationState === "processing_timeout") {
+    return (
+      <div className="text-center py-12">
+        <div className="inline-flex items-center justify-center w-20 h-20 bg-blue-100 rounded-full mb-6">
+          <Loader2 className="w-10 h-10 text-blue-600" />
+        </div>
+        <h2 className="text-3xl font-bold text-gray-900 mb-4">
+          Payment Received — Finalizing Registration
+        </h2>
+        <p className="text-base text-gray-700 max-w-lg mx-auto mb-6">
+          Your payment went through, and our system is still finishing up your
+          booking confirmation. This occasionally takes a little longer during
+          busy periods.
+        </p>
+        <div className="bg-blue-50 border border-blue-200 rounded-lg p-5 max-w-md mx-auto mb-8 text-left">
+          <p className="text-blue-900 text-sm">
+            Please check your email shortly for your confirmation receipt (or
+            refund notice if a slot filled at the same instant). You can also
+            click below to check status again, or call us at{" "}
+            <a href="tel:+12485633561" className="font-medium underline">
+              (248) 563-3561
+            </a>
+            .
+          </p>
+        </div>
+        <div className="flex gap-3 justify-center">
+          <Button
+            size="sm"
+            onClick={() => setRetryCount((c) => c + 1)}
+            className="h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
+          >
+            Check Status Again
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push("/")}
+            className="h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700"
+          >
+            Return to Home
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (verificationState === "refunded") {
+    return (
+      <div className="text-center py-12">
+        <div className="inline-flex items-center justify-center w-20 h-20 bg-amber-100 rounded-full mb-6">
+          <XCircle className="w-10 h-10 text-amber-600" />
+        </div>
+        <h2 className="text-3xl font-bold text-gray-900 mb-4">
+          Slot No Longer Available — Payment Refunded
+        </h2>
+        <p className="text-base text-gray-700 max-w-lg mx-auto mb-6">
+          {errorMessage}
+        </p>
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-5 max-w-md mx-auto mb-8 text-left">
+          <p className="text-amber-900 text-sm">
+            A full refund has been automatically issued to your original payment
+            method (please allow 5–10 business days for your bank to post it).
+            Your cart items have been preserved so you can remove the
+            unavailable slot and choose another time.
+          </p>
+        </div>
+        <div className="flex gap-3 justify-center">
+          <Button
+            size="sm"
+            onClick={() => router.push("/cart?validate=true")}
+            className="h-10 rounded-lg px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white"
+          >
+            Return to Cart
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push("/")}
+            className="h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700"
+          >
+            Return to Home
+          </Button>
+        </div>
       </div>
     );
   }
@@ -146,17 +279,19 @@ function CheckoutSuccess() {
             or try again.
           </p>
         </div>
-        <div className="flex gap-4 justify-center">
+        <div className="flex gap-3 justify-center">
           <Button
             variant="outline"
+            size="sm"
             onClick={() => router.push("/cart")}
-            className="border-gray-300"
+            className="h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
           >
             Return to Cart
           </Button>
           <Button
+            size="sm"
             onClick={() => router.push("/")}
-            className="bg-green-600 enabled:hover:bg-green-700"
+            className="h-10 rounded-lg px-4 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
           >
             Return to Home
           </Button>
@@ -187,8 +322,9 @@ function CheckoutSuccess() {
         </p>
       </div>
       <Button
+        size="sm"
         onClick={() => router.push("/")}
-        className="bg-green-600 enabled:hover:bg-green-700"
+        className="h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
       >
         Return to Home
       </Button>
@@ -206,7 +342,10 @@ export function CheckoutClient() {
   const [currentFormIndex, setCurrentFormIndex] = useState(0);
   const [formDataList, setFormDataList] = useState<CartItemFormData[]>([]);
   const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
+  const [isValidatingStep, setIsValidatingStep] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string>("");
+  const [checkoutItemErrors, setCheckoutItemErrors] = useState<string[]>([]);
+  const [showReturnToCartLink, setShowReturnToCartLink] = useState(false);
 
   // Payment states
   const [clientSecret, setClientSecret] = useState<string>("");
@@ -258,94 +397,61 @@ export function CheckoutClient() {
     validate();
   }, [items, isSuccess, router]);
 
-  // Load saved form data from localStorage on mount
+  // Sync formDataList cleanly with cart items (handles initial load, additions, removals, and quantity changes)
   useEffect(() => {
-    if (items.length > 0 && formDataList.length === 0) {
-      const savedDataJson = localStorage.getItem("checkout_form_data");
-      let savedData: Record<string, any> = {};
-      if (savedDataJson) {
-        try {
-          savedData = JSON.parse(savedDataJson);
-        } catch (e) {
-          console.error("Failed to parse saved form data", e);
-        }
-      }
+    if (items.length === 0) {
+      setFormDataList((prev) => (prev.length === 0 ? prev : []));
+      setCurrentFormIndex(0);
+      return;
+    }
 
-      const newFormDataList: CartItemFormData[] = [];
+    const savedDataJson = localStorage.getItem("checkout_form_data");
+    let savedData: Record<string, unknown> = {};
+    if (savedDataJson) {
+      try {
+        savedData = JSON.parse(savedDataJson);
+      } catch (e) {
+        console.error("Failed to parse saved form data", e);
+      }
+    }
+
+    setFormDataList((prev) => {
+      const prevByKey = new Map(prev.map((entry) => [entry.storageKey, entry]));
+      const next: CartItemFormData[] = [];
 
       items.forEach((item) => {
         for (let i = 0; i < item.quantity; i++) {
           const key = `${item.id}_${i}`;
-
-          newFormDataList.push({
+          const existing = prevByKey.get(key);
+          next.push({
             cartItemId: item.id,
             programId: item.programId,
             programSessionId: item.programSessionId || undefined,
             registrationType: item.registrationType as "adult" | "junior",
-            formData: savedData[key] || null,
+            formData: existing?.formData ?? savedData[key] ?? null,
             storageKey: key,
           });
         }
       });
 
-      setFormDataList(newFormDataList);
-    }
-    // Handle cart updates (add/remove items) while staying on checkout
-    else if (items.length > 0 && formDataList.length > 0) {
-      // ... (existing logic for expanding list if needed) ...
-      // We might want to be smarter here but for now just preserving existing structure is safer
-      // The original code handled expansion. We should keep it but maybe ensuring we don't lose data.
-      // Actually, the simple expansion logic below might wipe data if we are not careful?
-      // The original code:
-      /*
-          if (totalItems > formDataList.length) { ... }
-        */
-      // It appends new empty forms. That is fine.
-      // But what if an item was REMOVED?
-      // The original code didn't handle removal cleanup in `formDataList` specifically,
-      // relying on the fact that `handleProceedToPayment` maps based on `formDataList`.
-      // If `formDataList` has stale entries, they might cause issues if we submit them.
-      // But `processCheckout` validates against `data.items`, which comes from `formDataList`.
-      // Ideally we should sync `formDataList` to exactly match `items`.
+      const unchanged =
+        prev.length === next.length &&
+        prev.every(
+          (p, idx) =>
+            p.storageKey === next[idx].storageKey &&
+            p.programSessionId === next[idx].programSessionId &&
+            p.registrationType === next[idx].registrationType &&
+            p.formData === next[idx].formData,
+        );
 
-      // Let's stick to the original logic for now to minimize regression risk,
-      // just patching the "Load" part.
+      return unchanged ? prev : next;
+    });
 
-      const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
-
-      if (totalItems > formDataList.length) {
-        const newFormDataList = [...formDataList];
-        items.forEach((item) => {
-          const currentFormsCheck = newFormDataList.filter(
-            (f) => f.cartItemId === item.id,
-          ).length;
-          if (currentFormsCheck < item.quantity) {
-            for (let i = 0; i < item.quantity - currentFormsCheck; i++) {
-              const formIndex = currentFormsCheck + i;
-              const key = `${item.id}_${formIndex}`;
-              const savedDataJson = localStorage.getItem("checkout_form_data");
-              let savedData: Record<string, any> = {};
-              try {
-                savedData = JSON.parse(savedDataJson || "{}");
-              } catch {}
-
-              newFormDataList.push({
-                cartItemId: item.id,
-                programId: item.programId,
-                programSessionId: item.programSessionId || undefined,
-                registrationType: item.registrationType as "adult" | "junior",
-                formData: savedData[key] || null,
-                storageKey: key,
-              });
-            }
-          }
-        });
-        if (newFormDataList.length > formDataList.length) {
-          setFormDataList(newFormDataList);
-        }
-      }
-    }
-  }, [items, formDataList.length, formDataList]); // Dependencies match original logic mostly
+    const totalForms = items.reduce((sum, item) => sum + item.quantity, 0);
+    setCurrentFormIndex((prevIdx) =>
+      totalForms > 0 && prevIdx >= totalForms ? totalForms - 1 : prevIdx,
+    );
+  }, [items]);
 
   // Save to localStorage whenever formDataList updates
   useEffect(() => {
@@ -408,9 +514,44 @@ export function CheckoutClient() {
     return primaryForm?.formData || null;
   };
 
+  const handleContinueToRegistration = async () => {
+    setIsValidatingStep(true);
+    setCheckoutError("");
+    setCheckoutItemErrors([]);
+    setShowReturnToCartLink(false);
+
+    try {
+      const validation = await validateCartAvailability(items);
+      if (!validation.valid) {
+        const detailedErrors =
+          validation.itemErrors?.map((e) => e.message) ??
+          (validation.errors ? Object.values(validation.errors) : []);
+        setCheckoutItemErrors(detailedErrors);
+        setCheckoutError(
+          detailedErrors.length === 1
+            ? detailedErrors[0]
+            : validation.error ||
+                "One or more items in your cart are no longer available.",
+        );
+        setShowReturnToCartLink(true);
+        return;
+      }
+      setCurrentStep(1);
+    } catch (error) {
+      console.error("Step validation error:", error);
+      setCheckoutError(
+        "Unable to verify current availability. Please try again.",
+      );
+    } finally {
+      setIsValidatingStep(false);
+    }
+  };
+
   const handleProceedToPayment = async (allFormData: CartItemFormData[]) => {
     setIsProcessingCheckout(true);
     setCheckoutError("");
+    setCheckoutItemErrors([]);
+    setShowReturnToCartLink(false);
 
     try {
       const result = await createCheckoutPaymentIntent({
@@ -429,10 +570,10 @@ export function CheckoutClient() {
       });
 
       if (result.success && result.skipPayment) {
-        // Gift card fully covers the order — no Stripe needed
+        // Gift card or 100% promo fully covers the order — no Stripe needed
         localStorage.removeItem("checkout_form_data");
         localStorage.removeItem("pending_checkout_id");
-        router.push("/checkout?success=true");
+        router.push("/checkout?success=true&free=true");
         return;
       }
 
@@ -453,7 +594,12 @@ export function CheckoutClient() {
         setCurrentStep(2); // Move to Payment Step
         setIsProcessingCheckout(false);
       } else {
+        const detailed = Array.isArray(result.itemErrors)
+          ? result.itemErrors
+          : [];
+        setCheckoutItemErrors(detailed);
         setCheckoutError(result.error || "Failed to initialize payment");
+        setShowReturnToCartLink(Boolean(result.availabilityError || detailed.length > 0));
         setIsProcessingCheckout(false);
       }
     } catch (error) {
@@ -463,12 +609,8 @@ export function CheckoutClient() {
     }
   };
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-gray-600" />
-      </div>
-    );
+  if (isLoading && !isSuccess) {
+    return <div className="min-h-screen bg-gray-100" />;
   }
 
   if (isSuccess) {
@@ -533,8 +675,29 @@ export function CheckoutClient() {
         </div>
 
         {checkoutError && (
-          <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-800 rounded-md">
-            {checkoutError}
+          <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-800 rounded-md space-y-2">
+            <p className="font-medium text-sm">
+              {checkoutItemErrors.length > 1
+                ? "The following items in your cart are no longer available:"
+                : checkoutError}
+            </p>
+            {checkoutItemErrors.length > 1 && (
+              <ul className="list-disc pl-5 text-sm space-y-1">
+                {checkoutItemErrors.map((errMsg, idx) => (
+                  <li key={idx}>{errMsg}</li>
+                ))}
+              </ul>
+            )}
+            {showReturnToCartLink && (
+              <div className="pt-1">
+                <Link
+                  href="/cart?validate=true"
+                  className="inline-flex items-center text-sm font-semibold text-red-900 underline underline-offset-2 hover:text-red-700"
+                >
+                  Return to Cart to fix issues →
+                </Link>
+              </div>
+            )}
           </div>
         )}
 
@@ -605,10 +768,7 @@ export function CheckoutClient() {
                               </p>
                             </div>
                             <p className="font-bold text-green-700">
-                              $
-                              {formatPrice(
-                                parseFloat(item.priceAtAdd) * item.quantity,
-                              )}
+                              ${formatPrice(cartItemLineTotal(item))}
                             </p>
                           </div>
                         );
@@ -625,28 +785,49 @@ export function CheckoutClient() {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => setCurrentStep(1)}
-                            className="h-10 shrink-0 px-3.5 sm:px-4 text-sm font-medium border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
+                            disabled={isValidatingStep || isProcessingCheckout}
+                            onClick={handleContinueToRegistration}
+                            className="h-9 sm:h-10 rounded-lg shrink-0 px-3.5 sm:px-4 text-sm font-medium border border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
                           >
                             Edit Forms
                           </Button>
                           <Button
                             size="sm"
+                            disabled={isValidatingStep || isProcessingCheckout}
                             onClick={() => handleProceedToPayment(formDataList)}
-                            className="h-10 min-w-0 flex-1 sm:flex-initial px-4 sm:px-6 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer"
+                            className="h-9 sm:h-10 rounded-lg min-w-0 flex-1 sm:flex-initial px-4 sm:px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer"
                           >
-                            Pay Now
-                            <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
+                            {isProcessingCheckout ? (
+                              <>
+                                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                                Checking...
+                              </>
+                            ) : (
+                              <>
+                                Pay Now
+                                <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
+                              </>
+                            )}
                           </Button>
                         </>
                       ) : (
                         <Button
                           size="sm"
-                          onClick={() => setCurrentStep(1)}
-                          className="h-10 w-full sm:w-auto px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer"
+                          disabled={isValidatingStep}
+                          onClick={handleContinueToRegistration}
+                          className="h-9 sm:h-10 rounded-lg w-full sm:w-auto px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer"
                         >
-                          Continue to Registration
-                          <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
+                          {isValidatingStep ? (
+                            <>
+                              <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                              Checking Availability...
+                            </>
+                          ) : (
+                            <>
+                              Continue to Registration
+                              <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
+                            </>
+                          )}
                         </Button>
                       )}
                     </div>
@@ -791,17 +972,18 @@ export function CheckoutClient() {
                       {item.quantity > 1 && ` (×${item.quantity})`}
                     </span>
                     <span className="font-medium text-gray-800 shrink-0">
-                      $
-                      {formatPrice(parseFloat(item.priceAtAdd) * item.quantity)}
+                      ${formatPrice(cartItemLineTotal(item))}
                     </span>
                   </div>
                 ))}
               </div>
 
-              {/* Discount Code Section */}
-              <div className="mb-4">
-                <DiscountSection />
-              </div>
+              {/* Discount Code Section (locked once PaymentIntent is initialized on Step 2) */}
+              {currentStep < 2 && (
+                <div className="mb-4">
+                  <DiscountSection />
+                </div>
+              )}
 
               {/* Pricing Breakdown */}
               <div className="border-t border-gray-200 pt-4">
@@ -843,10 +1025,18 @@ export function CheckoutClient() {
                         </span>
                       </div>
                     )}
+                  {displayedTotal > 0 && displayedTotal < 0.5 && (
+                    <div className="flex justify-between text-sm">
+                      <span className="text-green-600">Balance Waived</span>
+                      <span className="text-green-600 font-medium">
+                        -${formatPrice(displayedTotal)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-lg font-bold text-gray-800 pt-1 border-t border-gray-100">
                     <span>Total</span>
                     <span className="text-green-700">
-                      ${formatPrice(displayedTotal)}
+                      ${formatPrice(displayedTotal > 0 && displayedTotal < 0.5 ? 0 : displayedTotal)}
                     </span>
                   </div>
                 </div>

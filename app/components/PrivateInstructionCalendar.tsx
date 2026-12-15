@@ -53,13 +53,13 @@ const getNowEST = () => {
 
 const normalizeFromUTC = (date: Date | string) => {
   if (typeof date === "string") {
-    if (date.includes("T")) {
-      const d = parseISO(date);
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    } else {
-      const [y, m, d] = date.split('-').map(Number);
+    const datePart = date.includes("T") ? date.split("T")[0] : date;
+    const [y, m, d] = datePart.split("-").map(Number);
+    if (!Number.isNaN(y) && !Number.isNaN(m) && !Number.isNaN(d)) {
       return new Date(y, m - 1, d);
     }
+    const parsed = parseISO(date);
+    return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
   }
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 };
@@ -99,22 +99,38 @@ export function PrivateInstructionCalendar({
     setIsMounted(true);
   }, []);
 
-  // Filter available slots to exclude past times in EST
+  // Filter/trim available windows to exclude past times in EST without dropping
+  // today's remaining afternoon availability once the morning startTime passes.
   const filteredAvailableSlots = useMemo(() => {
     const nowEST = getNowEST();
+    const todayKey = format(nowEST, "yyyy-MM-dd");
+    const nowMinutes = nowEST.getHours() * 60 + nowEST.getMinutes();
+    const nextSlotMinutes = Math.ceil((nowMinutes + 1) / 30) * 30;
+    const toHHMM = (mins: number) =>
+      `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
 
-    return availableSlots.filter((slot) => {
-      // 1. Normalize Date
-      const slotDate = normalizeFromUTC(slot.date);
+    const result: TimeSlot[] = [];
+    for (const slot of availableSlots) {
+      const normalized = normalizeFromUTC(slot.date);
+      const dateKey = format(normalized, "yyyy-MM-dd");
+      if (dateKey < todayKey) continue;
 
-      // 2. set Hours/Minutes from slot string (HH:mm)
-      const [h, m] = slot.startTime.split(":").map(Number);
-      slotDate.setHours(h, m, 0, 0);
-
-      // 3. Compare with nowEST
-      // We want slots that are AFTER now
-      return slotDate > nowEST;
-    });
+      if (dateKey === todayKey) {
+        const [sH, sM] = slot.startTime.split(":").map(Number);
+        const [eH, eM] = slot.endTime.split(":").map(Number);
+        const startMins = sH * 60 + sM;
+        const endMins = eH * 60 + eM;
+        const clampedStart = Math.max(startMins, nextSlotMinutes);
+        if (clampedStart >= endMins) continue;
+        result.push({
+          ...slot,
+          startTime: toHHMM(clampedStart),
+        });
+      } else {
+        result.push(slot);
+      }
+    }
+    return result;
   }, [availableSlots]);
 
   // Map of Available Intervals per Day (Merged)
@@ -298,21 +314,24 @@ export function PrivateInstructionCalendar({
               <div className="max-w-3xl mx-auto space-y-4">
                 <Accordion type="single" collapsible className="w-full">
                   {sortedAvailableDates.map((dateKey) => {
-                    const date = parseISO(dateKey);
+                    const [yearNum, monthNum, dayNum] = dateKey
+                      .split("-")
+                      .map(Number);
                     const displayDate = new Date(
-                      date.getUTCFullYear(),
-                      date.getUTCMonth(),
-                      date.getUTCDate(),
+                      yearNum,
+                      monthNum - 1,
+                      dayNum,
                     );
 
                     // Calculate available slots for this date
                     const availableTimesForDay = [];
                     const intervals = dailyIntervalsMap.get(dateKey) || [];
 
-                    // Iterate through all 30-min slots in the day
+                    // Iterate through all 30-min slots in the day (aligned with END_HOUR clamp)
                     for (let t = START_HOUR * 60; t < END_HOUR * 60; t += 30) {
                       const startTotal = t;
                       const endTotal = startTotal + durationMinutes;
+                      if (endTotal > END_HOUR * 60) continue;
 
                       // Check if fits in interval
                       const fits = intervals.some(
@@ -328,6 +347,30 @@ export function PrivateInstructionCalendar({
 
                     if (availableTimesForDay.length === 0) return null;
 
+                    // Count actually selectable (non-in-cart, non-overlapping) times for header accuracy
+                    const selectableTimesCount = availableTimesForDay.filter(
+                      ({ h, m }) => {
+                        const curStart = h * 60 + m;
+                        const curEnd = curStart + durationMinutes;
+                        const overlapsInCart = inCartSlots.some((slot) => {
+                          if (!isSameDay(normalizeFromUTC(slot.date), displayDate))
+                            return false;
+                          const [sH, sM] = slot.startTime.split(":").map(Number);
+                          const [eH, eM] = slot.endTime.split(":").map(Number);
+                          return curStart < eH * 60 + eM && curEnd > sH * 60 + sM;
+                        });
+                        if (overlapsInCart) return false;
+                        const overlapsSelected = selectedSlots.some((slot) => {
+                          if (!isSameDay(normalizeFromUTC(slot.date), displayDate))
+                            return false;
+                          const [sH, sM] = slot.startTime.split(":").map(Number);
+                          const [eH, eM] = slot.endTime.split(":").map(Number);
+                          return curStart < eH * 60 + eM && curEnd > sH * 60 + sM;
+                        });
+                        return !overlapsSelected;
+                      },
+                    ).length;
+
                     return (
                       <AccordionItem
                         key={dateKey}
@@ -341,7 +384,8 @@ export function PrivateInstructionCalendar({
                                 {format(displayDate, "EEEE, MMMM d, yyyy")}
                               </p>
                               <p className="text-sm text-gray-500 font-medium">
-                                {availableTimesForDay.length} available times
+                                {selectableTimesCount} available{" "}
+                                {selectableTimesCount === 1 ? "time" : "times"}
                               </p>
                             </div>
                           </div>

@@ -1,10 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import {
-  IconBrandFacebook,
-  IconBrandInstagram,
-} from "@tabler/icons-react";
+import { IconBrandFacebook } from "@tabler/icons-react";
 import Image from "next/image";
 import Link from "next/link";
 import logo from "@/public/logo.webp";
@@ -109,15 +106,6 @@ export default function CenteredWithLogo() {
               className="text-neutral-500 transition-colors hover:text-neutral-800"
             >
               <IconBrandFacebook className="h-6 w-6" />
-            </a>
-            <a
-              href="https://www.instagram.com/toskigolfacademy"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Instagram"
-              className="text-neutral-500 transition-colors hover:text-neutral-800"
-            >
-              <IconBrandInstagram className="h-6 w-6" />
             </a>
           </div>
         </div>

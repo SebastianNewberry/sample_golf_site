@@ -1,25 +1,30 @@
 import React from "react";
 import Link from "next/link";
+import { and, count, eq } from "drizzle-orm";
+import { fromZonedTime } from "date-fns-tz";
+import { db } from "@/db";
+import {
+  adultRegistration,
+  juniorProgramRegistration,
+  seriesSlotEnrollment,
+} from "@/db/schema";
 import {
   ProgramCalendar,
   CalendarEvent,
 } from "@/app/components/ProgramCalendar";
 import {
   formatTime12h,
+  hasSessionStarted,
+  normalizeDateString,
   parseSchedule,
   parseLocalDate,
 } from "@/lib/session-schedule";
 import {
-  getInstructorAvailability,
   getProgramsWithSessions,
   getProgramVisibility,
 } from "@/db/queries/programs";
-import { getActiveBookingsByType } from "@/db/queries/bookings";
-import {
-  filterAvailableSlots,
-  toESTTimeString,
-  mergeSlotsToIntervals,
-} from "@/lib/availability";
+import { getPrivateInstructionSlots } from "@/db/queries/private-instruction";
+import { mergeSlotsToIntervals } from "@/lib/availability";
 import {
   ADULT_PRIVATE_INSTRUCTION_DESCRIPTION,
   JUNIOR_PRIVATE_INSTRUCTION_DESCRIPTION,
@@ -28,10 +33,13 @@ import {
   PROGRAM_CATALOG,
   buildVisibilityIndex,
   getCatalogEntryByHref,
+  getCatalogEntryById,
   getProgramUrlFromName,
   type ProgramAudience,
   type ProgramCatalogEntry,
 } from "@/lib/program-catalog";
+
+export const dynamic = "force-dynamic";
 
 function isPrivateCatalogEntry(entry: ProgramCatalogEntry) {
   return entry.slug === "private" || entry.slug === "private-instruction";
@@ -71,10 +79,7 @@ function CalendarLegendList({
         </li>
       ))}
       {privates.map((entry) => (
-        <li
-          key={entry.id}
-          className="pt-2 border-t border-gray-100 mt-2"
-        >
+        <li key={entry.id} className="pt-2 border-t border-gray-100 mt-2">
           <div className="flex items-center gap-2">
             <div className={`w-3 h-3 rounded-full ${privateDot} shrink-0`} />
             <Link
@@ -90,96 +95,183 @@ function CalendarLegendList({
   );
 }
 
-// Helper function to generate calendar events from database
+// Helper function to generate calendar events from database with real-time capacity
 async function generateCalendarEvents(): Promise<CalendarEvent[]> {
   const events: CalendarEvent[] = [];
+  const now = new Date();
 
-  // Get all adult programs
-  const adultPrograms = await getProgramsWithSessions("adult");
-  adultPrograms.forEach((program) => {
-    program.sessions?.forEach((session) => {
-      // Parse schedule from session
-      const schedule = parseSchedule(session.schedule);
+  const [
+    adultPrograms,
+    juniorPrograms,
+    adultCounts,
+    juniorCounts,
+    seriesSlotCounts,
+  ] = await Promise.all([
+    getProgramsWithSessions("adult"),
+    getProgramsWithSessions("junior"),
+    db
+      .select({
+        sessionId: adultRegistration.programSessionId,
+        enrolled: count(),
+      })
+      .from(adultRegistration)
+      .where(eq(adultRegistration.paymentStatus, "paid"))
+      .groupBy(adultRegistration.programSessionId),
+    db
+      .select({
+        sessionId: juniorProgramRegistration.programSessionId,
+        enrolled: count(),
+      })
+      .from(juniorProgramRegistration)
+      .where(eq(juniorProgramRegistration.paymentStatus, "paid"))
+      .groupBy(juniorProgramRegistration.programSessionId),
+    db
+      .select({
+        sessionId: seriesSlotEnrollment.programSessionId,
+        slotDate: seriesSlotEnrollment.slotDate,
+        slotStartTime: seriesSlotEnrollment.slotStartTime,
+        enrolled: count(),
+      })
+      .from(seriesSlotEnrollment)
+      .where(eq(seriesSlotEnrollment.status, "confirmed"))
+      .groupBy(
+        seriesSlotEnrollment.programSessionId,
+        seriesSlotEnrollment.slotDate,
+        seriesSlotEnrollment.slotStartTime,
+      ),
+  ]);
 
-      if (schedule && schedule.length > 0) {
-        // Create individual events for each session date
-        schedule.forEach((sessionDate, index) => {
-          events.push({
-            id: `${session.id}-${index}`,
-            title: program.name,
-            date: parseLocalDate(sessionDate.date),
-            programType: "adult" as const,
-            color: "#f97316", // Orange for adult programs
-            startTime: sessionDate.startTime,
-            endTime: sessionDate.endTime,
-            sessionName: session.name,
-            programDescription: program.description,
-            url: getProgramUrlFromName(program.name, session.id),
+  const adultEnrolledMap = new Map<string, number>();
+  for (const row of adultCounts) {
+    if (row.sessionId) adultEnrolledMap.set(row.sessionId, Number(row.enrolled));
+  }
+
+  const juniorEnrolledMap = new Map<string, number>();
+  for (const row of juniorCounts) {
+    if (row.sessionId) juniorEnrolledMap.set(row.sessionId, Number(row.enrolled));
+  }
+
+  const seriesSlotMap = new Map<string, number>();
+  for (const row of seriesSlotCounts) {
+    const key = `${row.sessionId}|${normalizeDateString(row.slotDate)}|${row.slotStartTime}`;
+    seriesSlotMap.set(key, Number(row.enrolled));
+  }
+
+  const processAudience = (
+    programs: Awaited<ReturnType<typeof getProgramsWithSessions>>,
+    audience: "adult" | "junior",
+  ) => {
+    const color = audience === "adult" ? "#f97316" : "#22c55e";
+    const enrolledMap =
+      audience === "adult" ? adultEnrolledMap : juniorEnrolledMap;
+
+    for (const prog of programs) {
+      // Skip appointment/private programs here — their availability is rendered cleanly below
+      if (
+        prog.schedulingType === "appointment" ||
+        prog.id === "f89b62ee-ffda-421d-a525-8bd2a580f24e" ||
+        prog.id === "754bf4be-0ef6-4123-b5ff-b107e03c2f10"
+      )
+        continue;
+
+      const isSeries = prog.schedulingType === "series";
+      const catalogEntry = getCatalogEntryById(prog.id);
+
+      for (const session of prog.sessions || []) {
+        if (!session.isActive) continue;
+
+        const schedule = parseSchedule(session.schedule);
+        const baseUrl = catalogEntry
+          ? `${catalogEntry.href}?sessionId=${session.id}`
+          : getProgramUrlFromName(prog.name, session.id);
+        const groupSessionStarted =
+          !isSeries && hasSessionStarted(session.schedule, session.startDate, now);
+
+        if (schedule && schedule.length > 0) {
+          schedule.forEach((sessionDate, index) => {
+            const normDate = normalizeDateString(sessionDate.date);
+            const slotEndDt = fromZonedTime(
+              `${normDate} ${sessionDate.endTime}`,
+              "America/New_York",
+            );
+            if (slotEndDt <= now) return;
+
+            let capacityLabel = "";
+            if (isSeries) {
+              const slotCap =
+                prog.seriesCapacityPerSlot != null
+                  ? prog.seriesCapacityPerSlot
+                  : session.capacity;
+              const enrolled =
+                seriesSlotMap.get(
+                  `${session.id}|${normDate}|${sessionDate.startTime}`,
+                ) ?? 0;
+              const remaining = Math.max(0, slotCap - enrolled);
+              capacityLabel =
+                remaining === 0
+                  ? "Full"
+                  : `${remaining}/${slotCap} ${remaining === 1 ? "spot" : "spots"} left`;
+            } else if (groupSessionStarted) {
+              capacityLabel = "Started";
+            } else {
+              const enrolled = enrolledMap.get(session.id) ?? 0;
+              const remaining = Math.max(0, session.capacity - enrolled);
+              capacityLabel =
+                remaining === 0
+                  ? "Full"
+                  : `${remaining}/${session.capacity} ${remaining === 1 ? "spot" : "spots"} left`;
+            }
+
+            events.push({
+              id: `${session.id}-${index}`,
+              title: prog.name,
+              date: parseLocalDate(normDate),
+              programType: audience,
+              color,
+              startTime: formatTime12h(sessionDate.startTime),
+              endTime: formatTime12h(sessionDate.endTime),
+              sessionName: `${session.name} (${capacityLabel})`,
+              programDescription: prog.description,
+              url: baseUrl,
+            });
           });
-        });
-      } else {
-        // Fallback to startDate if no schedule
-        events.push({
-          id: session.id,
-          title: program.name,
-          date: session.startDate,
-          programType: "adult" as const,
-          color: "#f97316", // Orange for adult programs
-          startTime: "TBD",
-          endTime: "TBD",
-          sessionName: session.name,
-          programDescription: program.description,
-          url: getProgramUrlFromName(program.name, session.id),
-        });
-      }
-    });
-  });
+        } else {
+          if (new Date(session.endDate) <= now) continue;
+          const enrolled = enrolledMap.get(session.id) ?? 0;
+          const remaining = Math.max(0, session.capacity - enrolled);
+          const capacityLabel = groupSessionStarted
+            ? "Started"
+            : remaining === 0
+              ? "Full"
+              : `${remaining}/${session.capacity} ${remaining === 1 ? "spot" : "spots"} left`;
 
-  // Get all junior programs
-  const juniorPrograms = await getProgramsWithSessions("junior");
-  juniorPrograms.forEach((program) => {
-    program.sessions?.forEach((session) => {
-      // Parse schedule from session
-      const schedule = parseSchedule(session.schedule);
-
-      if (schedule && schedule.length > 0) {
-        // Create individual events for each session date
-        schedule.forEach((sessionDate, index) => {
+          const startIsoDate = new Date(session.startDate)
+            .toISOString()
+            .split("T")[0];
           events.push({
-            id: `${session.id}-${index}`,
-            title: program.name,
-            date: parseLocalDate(sessionDate.date),
-            programType: "junior" as const,
-            color: "#22c55e", // Green for junior programs
-            startTime: sessionDate.startTime,
-            endTime: sessionDate.endTime,
-            sessionName: session.name,
-            programDescription: program.description,
-            url: getProgramUrlFromName(program.name, session.id),
+            id: session.id,
+            title: prog.name,
+            date: parseLocalDate(startIsoDate),
+            programType: audience,
+            color,
+            startTime: "TBD",
+            endTime: "TBD",
+            sessionName: `${session.name} (${capacityLabel})`,
+            programDescription: prog.description,
+            url: baseUrl,
           });
-        });
-      } else {
-        // Fallback to startDate if no schedule
-        events.push({
-          id: session.id,
-          title: program.name,
-          date: session.startDate,
-          programType: "junior" as const,
-          color: "#22c55e", // Green for junior programs
-          startTime: "TBD",
-          endTime: "TBD",
-          sessionName: session.name,
-          programDescription: program.description,
-          url: getProgramUrlFromName(program.name, session.id),
-        });
+        }
       }
-    });
-  });
+    }
+  };
+
+  processAudience(adultPrograms, "adult");
+  processAudience(juniorPrograms, "junior");
 
   return events;
 }
 
-// Helper function to add private instruction availability to events
+// Helper function to add private instruction availability using the unified loader
 async function addPrivateInstructionEvents(
   events: CalendarEvent[],
   isIdActive: (id: string) => boolean,
@@ -190,99 +282,57 @@ async function addPrivateInstructionEvents(
   );
 
   if (adultPrivate && isIdActive(adultPrivate.id)) {
-  // Adult Private Availability
-  const adultAvailabilityData = await getInstructorAvailability("adult");
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const adultRawSlots: any[] = adultAvailabilityData.flatMap((entry) => {
-    const schedule = entry.schedule;
-    return Array.isArray(schedule) ? schedule : [];
-  });
+    const adultAvailableSlots = await getPrivateInstructionSlots("adult");
+    const adultIntervals = mergeSlotsToIntervals(adultAvailableSlots);
 
-  const adultRealBookings = await getActiveBookingsByType("adult");
-  const adultBookedSessions = [
-    ...adultRealBookings.map((b) => ({
-      date: b.startTime,
-      startTime: toESTTimeString(b.startTime),
-      endTime: toESTTimeString(b.endTime),
-    })),
-  ];
+    Object.entries(adultIntervals).forEach(([dateKey, intervals]) => {
+      const formattedIntervals = intervals
+        .map((interval) => {
+          const [start, end] = interval.split("-");
+          return `${formatTime12h(start)} - ${formatTime12h(end)}`;
+        })
+        .join(", ");
 
-  const adultAvailableSlots = filterAvailableSlots(
-    adultRawSlots,
-    adultBookedSessions,
-  );
-  const adultIntervals = mergeSlotsToIntervals(adultAvailableSlots);
-
-  Object.entries(adultIntervals).forEach(([dateKey, intervals]) => {
-    // Format intervals to "h:mm AM/PM - h:mm AM/PM"
-    const formattedIntervals = intervals
-      .map((interval) => {
-        const [start, end] = interval.split("-");
-        return `${formatTime12h(start)} - ${formatTime12h(end)}`;
-      })
-      .join(", ");
-
-    events.push({
-      id: `adult-private-${dateKey}`,
-      title: `Adult Private Instruction`,
-      date: parseLocalDate(dateKey),
-      programType: "adult",
-      color: "#ea580c", // Dark Orange
-      startTime: formattedIntervals,
-      endTime: "",
-      sessionName: "",
-      programDescription: ADULT_PRIVATE_INSTRUCTION_DESCRIPTION,
-      url: "/adult-programs/private",
+      events.push({
+        id: `adult-private-${dateKey}`,
+        title: `Adult Private Instruction`,
+        date: parseLocalDate(dateKey),
+        programType: "adult",
+        color: "#ea580c", // Dark Orange
+        startTime: formattedIntervals,
+        endTime: "",
+        sessionName: "",
+        programDescription: ADULT_PRIVATE_INSTRUCTION_DESCRIPTION,
+        url: "/adult-programs/private",
+      });
     });
-  });
   }
 
   if (juniorPrivate && isIdActive(juniorPrivate.id)) {
-  // Junior Private Availability
-  const juniorAvailabilityData = await getInstructorAvailability("junior");
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const juniorRawSlots: any[] = juniorAvailabilityData.flatMap((entry) => {
-    const schedule = entry.schedule;
-    return Array.isArray(schedule) ? schedule : [];
-  });
+    const juniorAvailableSlots = await getPrivateInstructionSlots("junior");
+    const juniorIntervals = mergeSlotsToIntervals(juniorAvailableSlots);
 
-  const juniorRealBookings = await getActiveBookingsByType("junior");
-  const juniorBookedSessions = [
-    ...juniorRealBookings.map((b) => ({
-      date: b.startTime,
-      startTime: toESTTimeString(b.startTime),
-      endTime: toESTTimeString(b.endTime),
-    })),
-  ];
+    Object.entries(juniorIntervals).forEach(([dateKey, intervals]) => {
+      const formattedIntervals = intervals
+        .map((interval) => {
+          const [start, end] = interval.split("-");
+          return `${formatTime12h(start)} - ${formatTime12h(end)}`;
+        })
+        .join(", ");
 
-  const juniorAvailableSlots = filterAvailableSlots(
-    juniorRawSlots,
-    juniorBookedSessions,
-  );
-  const juniorIntervals = mergeSlotsToIntervals(juniorAvailableSlots);
-
-  Object.entries(juniorIntervals).forEach(([dateKey, intervals]) => {
-    // Format intervals
-    const formattedIntervals = intervals
-      .map((interval) => {
-        const [start, end] = interval.split("-");
-        return `${formatTime12h(start)} - ${formatTime12h(end)}`;
-      })
-      .join(", ");
-
-    events.push({
-      id: `junior-private-${dateKey}`,
-      title: `Junior Private Instruction`,
-      date: parseLocalDate(dateKey),
-      programType: "junior",
-      color: "#15803d", // Darker green
-      startTime: formattedIntervals,
-      endTime: "",
-      sessionName: "",
-      programDescription: JUNIOR_PRIVATE_INSTRUCTION_DESCRIPTION,
-      url: "/junior-programs/private-instruction",
+      events.push({
+        id: `junior-private-${dateKey}`,
+        title: `Junior Private Instruction`,
+        date: parseLocalDate(dateKey),
+        programType: "junior",
+        color: "#15803d", // Darker green
+        startTime: formattedIntervals,
+        endTime: "",
+        sessionName: "",
+        programDescription: JUNIOR_PRIVATE_INSTRUCTION_DESCRIPTION,
+        url: "/junior-programs/private-instruction",
+      });
     });
-  });
   }
 }
 

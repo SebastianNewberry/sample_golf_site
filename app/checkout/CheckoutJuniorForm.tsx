@@ -587,7 +587,7 @@ export function CheckoutJuniorForm({
               size="sm"
               onClick={onBack}
               disabled={isProcessing}
-              className="h-10 shrink-0 px-3 sm:px-4 text-sm font-medium border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
+              className="h-9 sm:h-10 rounded-lg shrink-0 px-3 sm:px-4 text-sm font-medium border border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
             >
               <ArrowLeft className="mr-1 h-4 w-4 shrink-0" />
               Back
@@ -596,7 +596,7 @@ export function CheckoutJuniorForm({
               type="submit"
               size="sm"
               disabled={isProcessing}
-              className="h-10 min-w-0 flex-1 sm:flex-initial px-4 sm:px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed"
+              className="h-9 sm:h-10 rounded-lg min-w-0 flex-1 sm:flex-initial px-4 sm:px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed"
             >
               <span className="truncate">
                 {isLast ? "Continue to Payment" : "Next Registration"}

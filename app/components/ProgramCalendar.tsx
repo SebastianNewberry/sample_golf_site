@@ -62,46 +62,43 @@ export function ProgramCalendar({
     return new Date(year, month, 1).getDay();
   }, [currentDate]);
 
-  // Get month name and year
+  // Get month name and year (anchored at noon UTC to prevent UTC/ET off-by-one shift)
   const monthName = useMemo(() => {
-    return currentDate.toLocaleDateString("en-US", {
+    const anchor = new Date(
+      Date.UTC(currentDate.getFullYear(), currentDate.getMonth(), 15, 12, 0, 0),
+    );
+    return anchor.toLocaleDateString("en-US", {
       month: "long",
       year: "numeric",
       timeZone: "America/New_York",
     });
   }, [currentDate]);
 
-  // Navigate to previous month
+  // Navigate to previous month (set day to 1 first to avoid day-31 month-skipping bug)
   const previousMonth = () => {
-    setCurrentDate((prev) => {
-      const newDate = new Date(prev);
-      newDate.setMonth(newDate.getMonth() - 1);
-      return newDate;
-    });
+    setExpandedDays(new Set());
+    setCurrentDate(
+      (prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1),
+    );
   };
 
-  // Navigate to next month
+  // Navigate to next month (set day to 1 first to avoid day-31 month-skipping bug)
   const nextMonth = () => {
-    setCurrentDate((prev) => {
-      const newDate = new Date(prev);
-      newDate.setMonth(newDate.getMonth() + 1);
-      return newDate;
-    });
+    setExpandedDays(new Set());
+    setCurrentDate(
+      (prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1),
+    );
   };
 
-  // Get events for a specific date
+  // Get events for a specific date using America/New_York calendar day
   const getEventsForDate = (day: number) => {
-    const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
-    const eventDate = new Date(year, month, day);
+    const targetKey = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 
     return events.filter((event) => {
-      const eventDateOnly = new Date(
-        event.date.getFullYear(),
-        event.date.getMonth(),
-        event.date.getDate(),
-      );
-      return eventDateOnly.getTime() === eventDate.getTime();
+      const eventKey = event.date.toLocaleDateString("en-CA", {
+        timeZone: "America/New_York",
+      });
+      return eventKey === targetKey;
     });
   };
 
@@ -300,9 +297,14 @@ export function ProgramCalendar({
           <div className="divide-y divide-gray-100">
             {monthEvents.map(({ day, events: dayEvents }) => {
               const date = new Date(
-                currentDate.getFullYear(),
-                currentDate.getMonth(),
-                day,
+                Date.UTC(
+                  currentDate.getFullYear(),
+                  currentDate.getMonth(),
+                  day,
+                  12,
+                  0,
+                  0,
+                ),
               );
               const dayName = date.toLocaleDateString("en-US", {
                 weekday: "long",

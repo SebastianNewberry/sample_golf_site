@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { ShoppingCart } from "lucide-react";
 import { usePathname } from "next/navigation";
@@ -20,7 +20,9 @@ export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
   const [isMobileTapped, setIsMobileTapped] = useState(false);
   const [autoShow, setAutoShow] = useState(false);
   const [isShaking, setIsShaking] = useState(false);
+  const [popupLeft, setPopupLeft] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const popupWrapperRef = useRef<HTMLDivElement>(null);
   const autoShowTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const prevTriggerRef = useRef<number | null>(null);
   const pathname = usePathname();
@@ -93,17 +95,54 @@ export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
   const isOpen =
     !disablePopup && !isCartPage && (isHovered || isMobileTapped || autoShow);
 
+  // Center popup under the cart icon when there is room; otherwise shift inward
+  // to maintain a clean 16px margin from the viewport edges (accounting for scrollbar).
+  const updatePopupPosition = useCallback(() => {
+    const container = containerRef.current;
+    if (!container || typeof window === "undefined") return;
+
+    const EDGE_MARGIN = 16;
+    const iconRect = container.getBoundingClientRect();
+    const viewportWidth =
+      document.documentElement.clientWidth || window.innerWidth;
+    const measuredWidth = popupWrapperRef.current?.offsetWidth || 0;
+    const popupWidth =
+      measuredWidth > 0 ? measuredWidth : Math.min(viewportWidth * 0.9, 400);
+
+    const idealViewportLeft =
+      iconRect.left + iconRect.width / 2 - popupWidth / 2;
+    const maxViewportLeft = Math.max(
+      EDGE_MARGIN,
+      viewportWidth - EDGE_MARGIN - popupWidth,
+    );
+    const clampedViewportLeft = Math.min(
+      Math.max(idealViewportLeft, EDGE_MARGIN),
+      maxViewportLeft,
+    );
+
+    setPopupLeft(Math.round(clampedViewportLeft - iconRect.left));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    updatePopupPosition();
+    window.addEventListener("resize", updatePopupPosition);
+    return () => {
+      window.removeEventListener("resize", updatePopupPosition);
+    };
+  }, [isOpen, itemCount, updatePopupPosition]);
+
   return (
     <div
       ref={containerRef}
-      className="relative z-50"
+      className="relative z-50 flex"
       onMouseEnter={disablePopup ? undefined : () => setIsHovered(true)}
       onMouseLeave={disablePopup ? undefined : () => setIsHovered(false)}
     >
       <Link
         href="/cart"
         onClick={onNavigate}
-        className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-gray-300"
+        className="relative z-10 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-gray-300"
         aria-label={
           itemCount > 0 ? `Shopping cart (${itemCount})` : "Shopping cart"
         }
@@ -132,7 +171,13 @@ export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
 
       {/* Cart Popup - desktop only */}
       {!disablePopup && (
-        <div className="absolute top-full left-0 z-50 pt-2 md:left-1/2 md:-translate-x-1/2">
+        <div
+          ref={popupWrapperRef}
+          style={popupLeft !== null ? { left: `${popupLeft}px` } : undefined}
+          className={`absolute top-full z-50 pt-2 ${
+            popupLeft === null ? "left-0 md:left-1/2 md:-translate-x-1/2" : ""
+          } ${isOpen ? "pointer-events-auto" : "pointer-events-none"}`}
+        >
           <CartPopup
             isOpen={isOpen}
             setIsOpen={(open) => {

@@ -3,9 +3,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { CreditCard } from "lucide-react";
 import { addToCart, checkSessionAvailability } from "@/app/actions/cart";
 import { useCart } from "@/app/components/cart/CartContext";
+import { cn } from "@/lib/utils";
 
 interface BuyNowButtonProps {
   programId: string;
@@ -84,7 +84,7 @@ export function BuyNowButton({
         router.push("/cart");
       } else {
         console.error("Failed to add to cart:", result.error);
-        alert("Failed to proceed to checkout. Please try again.");
+        alert(result.error || "Failed to proceed to checkout. Please try again.");
       }
     } catch (error) {
       console.error("Error during buy now:", error);
@@ -98,12 +98,15 @@ export function BuyNowButton({
     <Button
       onClick={handleBuyNow}
       disabled={isLoading || disabled}
-      className={className}
+      className={cn(
+        className,
+        isLoading &&
+          "bg-gray-200 text-gray-400 shadow-none disabled:opacity-100 cursor-not-allowed",
+      )}
       size={size}
       variant="default"
     >
-      <CreditCard className="mr-2 h-4 w-4" />
-      {children || "BUY NOW"}
+      {children || "Buy Now"}
     </Button>
   );
 }

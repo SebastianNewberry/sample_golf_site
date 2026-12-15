@@ -111,11 +111,12 @@ export async function updateEvent(
     refreshToken: string | undefined,
     calendarId: string,
     eventId: string,
-    eventData: calendar_v3.Schema$Event
+    eventData: calendar_v3.Schema$Event,
+    onTokens?: (tokens: Credentials) => void | Promise<void>
 ) {
     try {
-        const calendar = createCalendarClient(accessToken, refreshToken);
-        const response = await calendar.events.update({
+        const calendar = createCalendarClient(accessToken, refreshToken, onTokens);
+        const response = await calendar.events.patch({
             calendarId,
             eventId,
             requestBody: eventData
@@ -132,10 +133,11 @@ export async function deleteEvent(
     accessToken: string,
     refreshToken: string | undefined,
     calendarId: string,
-    eventId: string
+    eventId: string,
+    onTokens?: (tokens: Credentials) => void | Promise<void>
 ) {
     try {
-        const calendar = createCalendarClient(accessToken, refreshToken);
+        const calendar = createCalendarClient(accessToken, refreshToken, onTokens);
         await calendar.events.delete({
             calendarId,
             eventId
@@ -147,26 +149,39 @@ export async function deleteEvent(
     }
 }
 
-// Get events from a calendar within a date range
+// Get events from a calendar within a date range (paginated)
 export async function getEvents(
     accessToken: string,
     refreshToken: string | undefined,
     calendarId: string,
     timeMin: string,
     timeMax: string,
-    showDeleted: boolean = false
+    showDeleted: boolean = false,
+    onTokens?: (tokens: Credentials) => void | Promise<void>
 ) {
     try {
-        const calendar = createCalendarClient(accessToken, refreshToken);
-        const response = await calendar.events.list({
-            calendarId,
-            timeMin,
-            timeMax,
-            singleEvents: true,
-            orderBy: 'startTime',
-            showDeleted: showDeleted
-        });
-        return response.data.items;
+        const calendar = createCalendarClient(accessToken, refreshToken, onTokens);
+        const allItems: calendar_v3.Schema$Event[] = [];
+        let pageToken: string | undefined;
+
+        do {
+            const response = await calendar.events.list({
+                calendarId,
+                timeMin,
+                timeMax,
+                singleEvents: true,
+                orderBy: 'startTime',
+                showDeleted,
+                maxResults: 2500,
+                pageToken,
+            });
+            if (response.data.items) {
+                allItems.push(...response.data.items);
+            }
+            pageToken = response.data.nextPageToken ?? undefined;
+        } while (pageToken);
+
+        return allItems;
     } catch (error) {
         console.error('Error getting calendar events:', error);
         throw new Error('Failed to get calendar events');

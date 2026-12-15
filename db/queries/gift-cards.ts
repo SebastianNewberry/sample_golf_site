@@ -1,6 +1,6 @@
 import "server-only";
 
-import { db } from "@/db";
+import { db, withTransaction, type DbTransaction } from "@/db";
 import { giftCard, giftCardTransaction } from "@/db/schema";
 import { and, eq, sql } from "drizzle-orm";
 
@@ -70,15 +70,19 @@ export async function activateGiftCard(id: string) {
   return updated;
 }
 
-export async function applyGiftCardRedemption(params: {
-  giftCardId: string;
-  amount: number;
-  checkoutSessionId?: string;
-  stripePaymentIntentId?: string;
-  customerEmail?: string;
-  customerName?: string;
-}) {
-  return await db.transaction(async (tx) => {
+export async function applyGiftCardRedemption(
+  params: {
+    giftCardId: string;
+    amount: number;
+    checkoutSessionId?: string;
+    stripePaymentIntentId?: string;
+    customerEmail?: string;
+    customerName?: string;
+    strictBalance?: boolean;
+  },
+  outerTx?: DbTransaction,
+) {
+  const execute = async (tx: DbTransaction) => {
     if (params.checkoutSessionId) {
       const [existing] = await tx
         .select()
@@ -103,6 +107,15 @@ export async function applyGiftCardRedemption(params: {
     if (!card) throw new Error(`Gift card ${params.giftCardId} not found`);
 
     const currentBalance = parseFloat(card.currentBalance);
+    if (!card.isActive || card.status !== "active") {
+      throw new Error("Gift card is no longer active");
+    }
+    if (params.strictBalance && currentBalance + 0.001 < params.amount) {
+      throw new Error(
+        `Insufficient gift card balance (available: $${currentBalance.toFixed(2)}, requested: $${params.amount.toFixed(2)})`,
+      );
+    }
+
     const deduction = Math.min(params.amount, currentBalance);
     const newBalance = Math.max(0, currentBalance - deduction);
 
@@ -129,7 +142,12 @@ export async function applyGiftCardRedemption(params: {
       .returning();
 
     return created;
-  });
+  };
+
+  if (outerTx) {
+    return await execute(outerTx);
+  }
+  return await withTransaction(execute);
 }
 
 export async function deductGiftCardBalance(id: string, amount: number) {

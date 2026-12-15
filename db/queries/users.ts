@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { db } from '@/db/index';
+import { db, type DbTransaction } from '@/db/index';
 import { regularUser } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 
@@ -38,19 +38,36 @@ export async function createRegularUser(data: {
  * Get or create a regular user by email
  * Returns existing user if found, creates new one if not
  */
-export async function getOrCreateRegularUser(data: {
-  firstName: string;
-  lastName: string;
-  email: string;
-  phoneNumber: string;
-}) {
-  const existingUser = await getRegularUserByEmail(data.email);
+export async function getOrCreateRegularUser(
+  data: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    phoneNumber: string;
+  },
+  tx?: DbTransaction,
+) {
+  const client = tx ?? db;
+  const inserted = await client
+    .insert(regularUser)
+    .values(data)
+    .onConflictDoNothing({ target: regularUser.email })
+    .returning();
 
-  if (existingUser) {
-    return existingUser;
+  if (inserted[0]) {
+    return inserted[0];
   }
 
-  return await createRegularUser(data);
+  const existing = await client
+    .select()
+    .from(regularUser)
+    .where(eq(regularUser.email, data.email))
+    .limit(1);
+
+  if (!existing[0]) {
+    throw new Error(`Failed to get or create user for ${data.email}`);
+  }
+  return existing[0];
 }
 
 /**

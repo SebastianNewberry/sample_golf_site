@@ -11,9 +11,23 @@ import {
 } from "@/db/schema";
 import { eq, and, asc, isNull, inArray, or, gt, sql } from "drizzle-orm";
 import { fromZonedTime } from "date-fns-tz";
-import { checkTimeSlotAvailability } from "./bookings";
+import {
+  checkTimeSlotAvailability,
+  isWithinInstructorAvailability,
+} from "./bookings";
 import { getSlotEnrollmentCount } from "./programs";
-import { cartItemLineTotal } from "@/lib/pricing-options";
+import {
+  cartItemLineTotal,
+  parseCartMetadata,
+  parsePricingOptions,
+} from "@/lib/pricing-options";
+import {
+  formatSlotDateDisplay,
+  formatTime12h,
+  hasSessionStarted,
+  normalizeDateString,
+  parseSchedule,
+} from "@/lib/session-schedule";
 
 /**
  * Get cart by session ID
@@ -57,6 +71,7 @@ export async function getCartWithItems(sessionId: string) {
         price: program.price,
         duration: program.duration,
         imageUrl: program.imageUrl,
+        isActive: program.isActive,
         schedulingType: program.schedulingType,
         pricingOptions: program.pricingOptions,
         seriesCapacityPerSlot: program.seriesCapacityPerSlot,
@@ -69,6 +84,7 @@ export async function getCartWithItems(sessionId: string) {
         schedule: programSession.schedule,
         capacity: programSession.capacity,
         enrolledCount: programSession.enrolledCount,
+        isActive: programSession.isActive,
       },
     })
     .from(cartItem)
@@ -160,111 +176,314 @@ export async function getCartWithItems(sessionId: string) {
     });
   }
 
-  // Check availability for Private Instruction, Series, and Group Session items
+  // Helper to extract normalized slots from metadata
+  const extractSlots = (
+    metadata?: string | null,
+  ): Array<{ date: string; startTime: string; endTime: string }> => {
+    if (!metadata) return [];
+    const parsed = parseCartMetadata(metadata);
+    const rawSlots = Array.isArray(parsed.slots)
+      ? (parsed.slots as Array<{
+          date?: string;
+          startTime?: string;
+          endTime?: string;
+        }>)
+      : parsed.date
+        ? [
+            {
+              date: String(parsed.date),
+              startTime: String(parsed.startTime ?? ""),
+              endTime: String(parsed.endTime ?? ""),
+            },
+          ]
+        : [];
+    return rawSlots
+      .filter((s) => s.date && s.startTime && s.endTime)
+      .map((s) => ({
+        date: normalizeDateString(String(s.date)),
+        startTime: String(s.startTime),
+        endTime: String(s.endTime),
+      }));
+  };
+
+  // Pre-compute total quantities per session and per series slot across the entire cart
+  const cartQtyBySessionId = new Map<string, number>();
+  const cartQtyBySeriesSlot = new Map<string, number>();
   for (const item of items) {
     const isSeries = item.program?.schedulingType === "series";
-
     if (isSeries && item.programSessionId && item.metadata) {
-      try {
-        const slotData = JSON.parse(item.metadata);
-        const slots: Array<{ date: string; startTime: string; endTime: string }> =
-          slotData.slots || (slotData.date ? [slotData] : []);
-        const capacity = item.program?.seriesCapacityPerSlot || 999;
+      for (const slot of extractSlots(item.metadata)) {
+        const key = `${item.programSessionId}|${slot.date}|${slot.startTime}`;
+        cartQtyBySeriesSlot.set(
+          key,
+          (cartQtyBySeriesSlot.get(key) ?? 0) + item.quantity,
+        );
+      }
+    } else if (item.programSessionId && !isSeries) {
+      cartQtyBySessionId.set(
+        item.programSessionId,
+        (cartQtyBySessionId.get(item.programSessionId) ?? 0) + item.quantity,
+      );
+    }
+  }
 
-        let minRemaining = Infinity;
+  const now = new Date();
+
+  // Check availability for Private Instruction, Series, and Group Session items
+  for (const item of items) {
+    const programName = item.program?.name || "This program";
+
+    if (item.program && !item.program.isActive) {
+      (item as Record<string, unknown>).availability = {
+        isAvailable: false,
+        maxQuantity: 0,
+        error: `${programName} is no longer available.`,
+      };
+      continue;
+    }
+
+    const isSeries = item.program?.schedulingType === "series";
+    const isPrivate =
+      !isSeries &&
+      (item.program?.schedulingType === "appointment" ||
+        item.program?.type === "private" ||
+        item.program?.type === "junior_private" ||
+        item.program?.id === "f89b62ee-ffda-421d-a525-8bd2a580f24e" ||
+        item.program?.id === "754bf4be-0ef6-4123-b5ff-b107e03c2f10" ||
+        (Boolean(item.metadata) && !item.session));
+
+    if (isSeries) {
+      if (!item.programSessionId || !item.session || !item.session.isActive) {
+        (item as Record<string, unknown>).availability = {
+          isAvailable: false,
+          maxQuantity: 0,
+          error: `${programName} is no longer available.`,
+        };
+        continue;
+      }
+
+      try {
+        const slots = extractSlots(item.metadata);
+        const sessionSchedule = parseSchedule(item.session.schedule) ?? [];
+        const capacity =
+          item.program?.seriesCapacityPerSlot != null
+            ? item.program.seriesCapacityPerSlot
+            : item.session.capacity;
+
+        let minAllowedForThisItem = Infinity;
+        let slotError: string | undefined;
+
         for (const slot of slots) {
+          const existsInSchedule = sessionSchedule.some(
+            (s) =>
+              normalizeDateString(s.date) === slot.date &&
+              s.startTime === slot.startTime &&
+              s.endTime === slot.endTime,
+          );
+          if (!existsInSchedule) {
+            slotError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer scheduled.`;
+            minAllowedForThisItem = 0;
+            break;
+          }
+
+          const slotStart = fromZonedTime(
+            `${slot.date} ${slot.startTime}`,
+            "America/New_York",
+          );
+          if (slotStart <= now) {
+            slotError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already started.`;
+            minAllowedForThisItem = 0;
+            break;
+          }
+
           const enrolledCount = await getSlotEnrollmentCount(
             item.programSessionId,
             slot.date,
             slot.startTime,
           );
-          const remaining = Math.max(0, capacity - enrolledCount);
-          if (remaining < minRemaining) {
-            minRemaining = remaining;
+          const slotKey = `${item.programSessionId}|${slot.date}|${slot.startTime}`;
+          const totalInCartForSlot =
+            cartQtyBySeriesSlot.get(slotKey) ?? item.quantity;
+          const otherInCart = Math.max(0, totalInCartForSlot - item.quantity);
+          const maxForThisItem = Math.max(
+            0,
+            capacity - enrolledCount - otherInCart,
+          );
+
+          if (maxForThisItem < minAllowedForThisItem) {
+            minAllowedForThisItem = maxForThisItem;
+          }
+
+          if (enrolledCount >= capacity) {
+            slotError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is full (${capacity}/${capacity} spots taken).`;
+            break;
+          } else if (item.quantity > maxForThisItem) {
+            slotError = `Only ${maxForThisItem} ${maxForThisItem === 1 ? "spot is" : "spots are"} available on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}.`;
+            break;
           }
         }
 
-        const maxQuantity = Number.isFinite(minRemaining) ? minRemaining : capacity;
-        const isSoldOut = maxQuantity === 0;
-        const hasInsufficientQuantity = item.quantity > maxQuantity;
+        const maxQuantity = Number.isFinite(minAllowedForThisItem)
+          ? minAllowedForThisItem
+          : capacity;
 
-        if (isSoldOut || hasInsufficientQuantity) {
-          (item as any).availability = {
+        if (slotError || maxQuantity === 0 || item.quantity > maxQuantity) {
+          (item as Record<string, unknown>).availability = {
             isAvailable: false,
             maxQuantity,
-            error: isSoldOut ? "Sold Out" : `Only ${maxQuantity} available`,
+            error:
+              slotError ||
+              (maxQuantity === 0
+                ? "Sold Out"
+                : `Only ${maxQuantity} available`),
           };
         } else {
-          (item as any).availability = { isAvailable: true, maxQuantity };
+          (item as Record<string, unknown>).availability = {
+            isAvailable: true,
+            maxQuantity,
+          };
         }
       } catch (error) {
         console.error("Error checking series slot availability", error);
-        (item as any).availability = {
+        (item as Record<string, unknown>).availability = {
           isAvailable: false,
           maxQuantity: 0,
           error: "Error validating slot.",
         };
       }
-    } else if (item.metadata && !item.session) {
+    } else if (isPrivate && item.metadata) {
       try {
-        const slotData = JSON.parse(item.metadata);
-        const slots = slotData.slots || (slotData.date ? [slotData] : []);
+        const meta = parseCartMetadata(item.metadata);
+        const options = parsePricingOptions(item.program?.pricingOptions);
+        const matchedOption =
+          typeof meta.packageId === "string"
+            ? options.find((o) => o.id === meta.packageId)
+            : undefined;
+        const isOnCourse = Boolean(meta.isOnCourse || matchedOption?.isOnCourse);
+        const nonOnCourseMax = !isOnCourse
+          ? Number(matchedOption?.playersCount) || 1
+          : undefined;
+
+        const availType: "adult" | "junior" =
+          item.registrationType === "junior" || item.program?.type === "junior"
+            ? "junior"
+            : "adult";
+
+        const slots = extractSlots(item.metadata);
+        let privateError: string | undefined;
 
         for (const slot of slots) {
-          const dateStr =
-            typeof slot.date === "string" ? slot.date.split("T")[0] : "";
           const startDate = fromZonedTime(
-            `${dateStr} ${slot.startTime}`,
+            `${slot.date} ${slot.startTime}`,
             "America/New_York",
           );
           const endDate = fromZonedTime(
-            `${dateStr} ${slot.endTime}`,
+            `${slot.date} ${slot.endTime}`,
             "America/New_York",
           );
 
-          // Check availability
+          if (startDate <= now) {
+            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already passed.`;
+            break;
+          }
+
+          const withinAvailability = await isWithinInstructorAvailability(
+            availType,
+            slot.date,
+            slot.startTime,
+            slot.endTime,
+          );
+          if (!withinAvailability) {
+            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer within instructor availability.`;
+            break;
+          }
+
           const availability = await checkTimeSlotAvailability(
             startDate,
             endDate,
           );
 
           if (!availability.available) {
-            (item as any).availability = {
-              isAvailable: false,
-              error:
-                availability.reason === "hold_active"
-                  ? "This slot is currently on hold."
-                  : "This slot is no longer available.",
-            };
-            break; // Stop checking other slots for this item
+            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer available.`;
+            break;
           }
         }
 
-        // If we went through all slots and found no issues, mark as available
-        if (!(item as any).availability) {
-          (item as any).availability = { isAvailable: true };
+        if (privateError) {
+          (item as Record<string, unknown>).availability = {
+            isAvailable: false,
+            ...(nonOnCourseMax !== undefined
+              ? { maxQuantity: nonOnCourseMax }
+              : {}),
+            error: privateError,
+          };
+        } else if (
+          nonOnCourseMax !== undefined &&
+          item.quantity > nonOnCourseMax
+        ) {
+          (item as Record<string, unknown>).availability = {
+            isAvailable: false,
+            maxQuantity: nonOnCourseMax,
+            error: `This private lesson package is limited to ${nonOnCourseMax} ${nonOnCourseMax === 1 ? "player" : "players"}.`,
+          };
+        } else {
+          (item as Record<string, unknown>).availability = {
+            isAvailable: true,
+            ...(nonOnCourseMax !== undefined
+              ? { maxQuantity: nonOnCourseMax }
+              : {}),
+          };
         }
       } catch (error) {
         console.error("Error checking private instruction availability", error);
-        (item as any).availability = {
+        (item as Record<string, unknown>).availability = {
           isAvailable: false,
           error: "Error validating slot.",
         };
       }
     } else if (item.session) {
+      if (!item.session.isActive) {
+        (item as Record<string, unknown>).availability = {
+          isAvailable: false,
+          maxQuantity: 0,
+          error: `${programName} (${item.session.name}) is no longer available.`,
+        };
+        continue;
+      }
+
+      if (hasSessionStarted(item.session.schedule, item.session.startDate, now)) {
+        (item as Record<string, unknown>).availability = {
+          isAvailable: false,
+          maxQuantity: 0,
+          error: `${programName} (${item.session.name}) has already started.`,
+        };
+        continue;
+      }
+
       const enrolled = item.session.enrolledCount ?? 0;
-      const maxQuantity = Math.max(0, item.session.capacity - enrolled);
-      const isSoldOut = maxQuantity === 0;
+      const totalInCart =
+        cartQtyBySessionId.get(item.programSessionId!) ?? item.quantity;
+      const otherInCart = Math.max(0, totalInCart - item.quantity);
+      const maxQuantity = Math.max(
+        0,
+        item.session.capacity - enrolled - otherInCart,
+      );
+      const isSoldOut = item.session.capacity - enrolled <= 0;
       const hasInsufficientQuantity = item.quantity > maxQuantity;
 
       if (isSoldOut || hasInsufficientQuantity) {
-        (item as any).availability = {
+        (item as Record<string, unknown>).availability = {
           isAvailable: false,
           maxQuantity,
-          error: isSoldOut ? "Sold Out" : `Only ${maxQuantity} available`,
+          error: isSoldOut
+            ? `${programName} (${item.session.name}) is sold out.`
+            : `Only ${maxQuantity} ${maxQuantity === 1 ? "spot" : "spots"} available.`,
         };
       } else {
-        (item as any).availability = { isAvailable: true, maxQuantity };
+        (item as Record<string, unknown>).availability = {
+          isAvailable: true,
+          maxQuantity,
+        };
       }
     }
   }

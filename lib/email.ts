@@ -1,15 +1,21 @@
 import "server-only";
 
+import fs from "node:fs";
+import path from "node:path";
 import { resend, DEFAULT_FROM_EMAIL } from "./resend";
 
 interface SessionDate {
-  date: string; // Formatted date string like "Monday, September 8, 2025"
-  time: string; // Formatted time string like "6:00 PM"
+  date: string; // Formatted date string like "Tuesday, December 29, 2026"
+  time: string; // Formatted start time or time range like "10:00 AM - 10:30 AM"
+  endTime?: string; // Optional separate end time like "10:30 AM"
+  dayOfWeek?: string; // e.g. "Tuesday"
+  shortDate?: string; // e.g. "Dec 29, 2026"
 }
 
 interface RegistrationItem {
   programName: string;
   registrationType: "adult" | "junior";
+  imageUrl?: string | null;
   formData: {
     // Adult fields
     firstName?: string;
@@ -39,98 +45,104 @@ interface EmailParams {
   paymentId: string;
 }
 
-const LOGO_URL = `${process.env.NEXT_PUBLIC_APP_URL}/logo.webp`;
+const DEFAULT_PUBLIC_SITE_URL = "https://sample-golf-site.vercel.app";
 
-/**
- * Returns the location name + city based on the season of the given date.
- * Summer (Apr-Oct): Sanctuary Lake Golf Course in Troy
- * Winter (Nov-Mar): Evolutionary Sportsplex
- */
-function getLocationByDate(date?: Date): { name: string; full: string } {
-  const isSummer = !date || (date.getMonth() >= 3 && date.getMonth() <= 9);
-  if (isSummer) {
-    return {
-      name: "Sanctuary Lake Golf Course",
-      full: "the Sanctuary Lake Golf Course in Troy",
-    };
-  } else {
-    return {
-      name: "Evolutionary Sportsplex",
-      full: "the Evolutionary Sportsplex",
-    };
+function getPublicBaseUrl(): string {
+  const raw = (
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  if (!raw || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(raw)) {
+    return DEFAULT_PUBLIC_SITE_URL;
   }
+  return raw;
+}
+
+const LOGO_CID = "toski-logo";
+const LOGO_URL = `${getPublicBaseUrl()}/logo.png`;
+
+function getLogoAttachment(): Array<{
+  filename: string;
+  content: Buffer;
+  contentId: string;
+}> {
+  try {
+    const logoPath = path.join(process.cwd(), "public", "logo.png");
+    if (fs.existsSync(logoPath)) {
+      return [
+        {
+          filename: "logo.png",
+          content: fs.readFileSync(logoPath),
+          contentId: LOGO_CID,
+        },
+      ];
+    }
+  } catch {
+    // Fall back to hosted URL
+  }
+  return [];
+}
+
+function formatSessionDateCartStyle(sd: SessionDate): string {
+  const timeRange =
+    sd.endTime && !sd.time.includes("-") && !sd.time.includes("–")
+      ? `${sd.time} - ${sd.endTime}`
+      : sd.time;
+  if (sd.dayOfWeek && sd.shortDate) {
+    return `${sd.dayOfWeek}, ${timeRange} · ${sd.shortDate}`;
+  }
+  return `${sd.date} · ${timeRange}`;
 }
 
 /**
- * Formats session dates as a clean HTML list for display in emails.
- * Single date: inline text. Multiple dates: bulleted list.
+ * Returns the location name + city for confirmation emails.
+ * Currently configured to always use the Summer location (Sanctuary Lake Golf Course in Troy).
+ */
+function getLocationByDate(_date?: Date): { name: string; full: string } {
+  return {
+    name: "Sanctuary Lake Golf Course",
+    full: "the Sanctuary Lake Golf Course in Troy",
+  };
+}
+
+/**
+ * Formats session dates in the same clean style as the shopping cart
+ * (Day of week, Start - End · Date).
  */
 function formatSessionDatesHtml(sessionDates?: SessionDate[]): string {
   if (!sessionDates || sessionDates.length === 0) return "";
 
   if (sessionDates.length === 1) {
-    return `${sessionDates[0].date} at ${sessionDates[0].time}`;
+    return `<div style="margin-top: 4px; color: #111827; font-size: 14px; font-weight: 600;">${formatSessionDateCartStyle(sessionDates[0])}</div>`;
   }
 
-  // Multiple dates - render as a clean list
   const listItems = sessionDates
     .map(
       (sd) =>
-        `<li style="margin: 4px 0; color: #374151;">${sd.date} at ${sd.time}</li>`,
+        `<li style="margin: 4px 0; color: #111827; font-size: 14px; font-weight: 500;">${formatSessionDateCartStyle(sd)}</li>`,
     )
     .join("");
 
-  return `<ul style="margin: 8px 0; padding-left: 20px; list-style-type: disc;">${listItems}</ul>`;
+  return `<ul style="margin: 6px 0 0 0; padding-left: 18px; list-style-type: disc;">${listItems}</ul>`;
 }
 
 function getProgramSpecificContent(
   programName: string,
   participantName: string,
-  sessionInfo?: string,
-  startDate?: Date,
-  sessionDates?: SessionDate[],
 ) {
-  // Normalize checking
   const name = programName.toLowerCase();
-  const location = getLocationByDate(startDate);
 
-  // Build the "Your class begins on..." line with inline date + location
-  let classScheduleLine = "";
-  if (sessionDates && sessionDates.length > 0) {
-    classScheduleLine = `Your class begins on ${sessionDates[0].date} at ${sessionDates[0].time}, at ${location.full}.`;
-  } else if (sessionInfo) {
-    classScheduleLine = `Your class begins on ${sessionInfo}, at ${location.full}.`;
-  } else {
-    classScheduleLine = `Your class will be held at ${location.full}.`;
-  }
+  const programWelcome = name.includes("golf for women")
+    ? "Thank you for choosing Toski Golf Academy's Golf for Women Program. Our professional staff is committed to inspiring you to identify and reach your full potential in golf."
+    : "Thank you for choosing Toski Golf Academy. Our professional staff is committed to inspiring you to identify and reach your full potential in golf.";
 
-  if (name.includes("golf for women")) {
-    return `
-      <div style="margin-top: 16px; border-top: 1px solid #e5e7eb; padding-top: 16px;">
-        <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-          ${participantName},
-        </p>
-        <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-          Thank you for choosing Toski Golf Academy's Golf for Women Program. Our professional staff is committed to the process of inspiring you to identify and reach your full potential in golf.
-        </p>
-        <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6; font-weight: 500;">
-          ${classScheduleLine}
-        </p>
-      </div>
-    `;
-  }
-
-  // Default content for other programs — include full details like weather, clubs, etc.
   return `
-    <div style="margin-top: 16px; border-top: 1px solid #e5e7eb; padding-top: 16px;">
-      <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-        ${participantName},
-      </p>
-      <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-        Thank you for choosing Toski Golf Academy. Our professional staff is committed to the process of inspiring you to identify and reach your full potential in golf.
-      </p>
-      <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6; font-weight: 500;">
-        ${classScheduleLine}
+    <div style="margin-top: 14px; border-top: 1px solid #e5e7eb; padding-top: 12px;">
+      <p style="margin: 0; color: #374151; font-size: 14px; line-height: 1.55;">
+        ${participantName}, ${programWelcome}
       </p>
     </div>
   `;
@@ -139,10 +151,12 @@ function getProgramSpecificContent(
 /**
  * Generate professional HTML email template for registration confirmation
  */
-function generateConfirmationEmailHtml(params: EmailParams): string {
-  const { to, items, totalAmount, paymentId } = params;
+function generateConfirmationEmailHtml(
+  params: EmailParams,
+  logoSrc: string = LOGO_URL,
+): string {
+  const { to, items, totalAmount } = params;
 
-  // Get the primary registrant's first name for the greeting
   if (!items || items.length === 0) {
     console.error("[Email] No items provided for email generation");
     return "";
@@ -155,64 +169,57 @@ function generateConfirmationEmailHtml(params: EmailParams): string {
 
   const primaryFirstName =
     firstItem.registrationType === "adult"
-      ? (firstItem.formData as any)?.firstName
-      : (firstItem.formData as any)?.primaryContactFirstName;
+      ? (firstItem.formData as { firstName?: string })?.firstName
+      : (firstItem.formData as { primaryContactFirstName?: string })
+          ?.primaryContactFirstName;
   const greetingName = primaryFirstName || "there";
 
-  // Build program detail sections (without pricing — pricing goes in receipt at bottom)
   const itemsHtml = items
-    .map((item, index) => {
-      const participantName =
-        item.registrationType === "adult"
-          ? `${item.formData.firstName} ${item.formData.lastName}`
-          : `${item.formData.childFirstName} ${item.formData.childLastName}`;
+    .map((item) => {
+      const isJunior = item.registrationType === "junior";
+      const participantName = isJunior
+        ? `${item.formData.childFirstName} ${item.formData.childLastName}`
+        : `${item.formData.firstName} ${item.formData.lastName}`;
 
-      const contactInfo =
-        item.registrationType === "adult"
-          ? `<p style="margin: 4px 0; color: #666;">Email: ${item.formData.email}</p>
-             <p style="margin: 4px 0; color: #666;">Phone: ${item.formData.phoneNumber}</p>`
-          : `<p style="margin: 4px 0; color: #666;">Parent/Guardian: ${item.formData.primaryContactFirstName} ${item.formData.primaryContactLastName}</p>
-             <p style="margin: 4px 0; color: #666;">Email: ${item.formData.primaryContactEmail}</p>
-             <p style="margin: 4px 0; color: #666;">Phone: ${item.formData.primaryContactPhone}</p>
-             <p style="margin: 4px 0; color: #666;">Child's Age: ${item.formData.childAge}</p>`;
+      const contactInfo = isJunior
+        ? `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Parent/Guardian: ${item.formData.primaryContactFirstName} ${item.formData.primaryContactLastName}</p>
+           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${item.formData.primaryContactEmail}</p>
+           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${item.formData.primaryContactPhone}</p>
+           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Child's Age: ${item.formData.childAge}</p>`
+        : `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${item.formData.email}</p>
+           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${item.formData.phoneNumber}</p>`;
 
-      // Build session display — use sessionDates for a nicer list if available
       let sessionHtml = "";
       if (item.sessionDates && item.sessionDates.length > 0) {
         const formattedDates = formatSessionDatesHtml(item.sessionDates);
         sessionHtml = `
           <div style="margin: 8px 0;">
-            <p style="margin: 0 0 4px 0; color: #374151; font-weight: 500;">Scheduled Sessions:</p>
+            <p style="margin: 0 0 2px 0; color: #374151; font-size: 14px; font-weight: 500;">Scheduled Session${item.sessionDates.length > 1 ? "s" : ""}:</p>
             ${formattedDates}
           </div>
         `;
       } else if (item.sessionInfo) {
-        sessionHtml = `<p style="margin: 4px 0; color: #666;">Session: ${item.sessionInfo}</p>`;
+        sessionHtml = `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Session: ${item.sessionInfo}</p>`;
       }
 
-      // Location line
       const location = getLocationByDate(item.startDate);
-      const locationHtml = `<p style="margin: 4px 0; color: #666;">📍 Location: <strong>${location.name}</strong></p>`;
-
       const specificContent = getProgramSpecificContent(
         item.programName,
         participantName,
-        item.sessionInfo,
-        item.startDate,
-        item.sessionDates,
       );
 
       return `
         <div style="background-color: #f9fafb; border-radius: 8px; padding: 20px; margin-bottom: 16px; border: 1px solid #e5e7eb;">
-          <h3 style="margin: 0 0 12px 0; color: #166534; font-size: 18px;">
+          <h3 style="margin: 0 0 10px 0; color: #166534; font-size: 18px; font-weight: 700;">
             ${item.programName}
-            <span style="font-size: 14px; color: #666; font-weight: normal; margin-left: 8px;">
-              (${item.registrationType === "junior" ? "Junior Program" : "Adult Program"})
-            </span>
           </h3>
-          <p style="margin: 4px 0; color: #374151; font-weight: 500;">Participant: ${participantName}</p>
+          <p style="margin: 4px 0; color: #374151; font-size: 14px; font-weight: 500;">
+            Participant: ${participantName}
+          </p>
           ${sessionHtml}
-          ${locationHtml}
+          <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">
+            Location: <strong>${location.name}</strong>
+          </p>
           ${contactInfo}
           ${specificContent}
         </div>
@@ -220,16 +227,14 @@ function generateConfirmationEmailHtml(params: EmailParams): string {
     })
     .join("");
 
-  // Build receipt-style pricing breakdown at the bottom
   const receiptItemsHtml = items
     .map(
       (item) => `
       <tr>
-        <td style="padding: 6px 0; color: #6b7280; font-size: 13px; border-bottom: 1px solid #f3f4f6;">
+        <td style="padding: 8px 0; color: #374151; font-size: 14px; border-bottom: 1px solid #f3f4f6;">
           ${item.programName}
-          <span style="color: #9ca3af; font-size: 12px; margin-left: 4px;">(${item.registrationType === "junior" ? "Junior" : "Adult"})</span>
         </td>
-        <td style="padding: 6px 0; color: #6b7280; font-size: 13px; text-align: right; border-bottom: 1px solid #f3f4f6;">
+        <td style="padding: 8px 0; color: #111827; font-size: 14px; font-weight: 500; text-align: right; border-bottom: 1px solid #f3f4f6;">
           $${item.price}
         </td>
       </tr>
@@ -246,99 +251,66 @@ function generateConfirmationEmailHtml(params: EmailParams): string {
       <title>Registration Confirmation - Toski Golf Academy</title>
     </head>
     <body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background-color: #f3f4f6;">
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f3f4f6; padding: 40px 20px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f3f4f6; padding: 32px 16px;">
         <tr>
           <td align="center">
-            <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);">
-              
+            <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width: 680px; width: 100%; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);">
+
               <!-- Header -->
               <tr>
-                <td style="background: linear-gradient(135deg, #166534 0%, #15803d 100%); padding: 40px 40px 30px 40px; text-align: center;">
-                  <img src="${LOGO_URL}" alt="Toski Golf Academy" style="width: 120px; height: auto; margin-bottom: 16px; border-radius: 50%; border: 3px solid rgba(255,255,255,0.2);" />
-                  <h1 style="margin: 0; color: #ffffff; font-size: 28px; font-weight: 700;">Toski Golf Academy</h1>
-                  <p style="margin: 8px 0 0 0; color: rgba(255, 255, 255, 0.9); font-size: 16px;">Registration Confirmation</p>
+                <td style="background-color: #ffffff; padding: 24px 40px 18px 40px; text-align: center; border-bottom: 1px solid #e5e7eb;">
+                  <img src="${logoSrc}" alt="Toski Golf Academy" width="180" style="width: 180px; max-width: 100%; height: auto; display: block; margin: 0 auto;" />
+                </td>
+              </tr>
+              <tr>
+                <td style="background: linear-gradient(135deg, #166534 0%, #15803d 100%); padding: 20px 40px; text-align: center;">
+                  <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 700;">Registration Confirmation</h1>
                 </td>
               </tr>
 
               <!-- Main Content -->
               <tr>
-                <td style="padding: 30px 40px 30px 40px;">
-                  <p style="margin: 0 0 20px 0; color: #374151; font-size: 16px; line-height: 1.6;">
+                <td style="padding: 30px 40px 16px 40px;">
+                  <p style="margin: 0 0 14px 0; color: #374151; font-size: 16px; line-height: 1.6;">
                     Hi ${greetingName},
                   </p>
-                  <p style="margin: 0 0 20px 0; color: #374151; font-size: 16px; line-height: 1.6;">
-                    Thank you for your registration with Toski Golf Academy! Please review the important academy policies below, followed by the specific details of your registration(s).
+                  <p style="margin: 0 0 22px 0; color: #374151; font-size: 15px; line-height: 1.6;">
+                    Thank you for your registration with Toski Golf Academy! Please review the important academy information below, followed by the details of your registration and order summary.
                   </p>
 
-                  <!-- Important Academy Information (Moved from individual items) -->
-                  <div style="background-color: #f0fdf4; border-radius: 8px; padding: 20px; margin-bottom: 24px; border: 1px solid #bbf7d0;">
-                    <h3 style="margin: 0 0 12px 0; color: #166534; font-size: 18px;">Important Student Information</h3>
-                    <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-                      <strong>Where to meet:</strong> We will meet on the practice tee, which is located behind the clubhouse. Look for the black and white Titleist tent.
+                  <!-- Important Academy Information -->
+                  <div style="background-color: #f0fdf4; border-radius: 10px; padding: 20px 22px; margin-bottom: 24px; border: 1px solid #bbf7d0;">
+                    <h3 style="margin: 0 0 12px 0; color: #166534; font-size: 16px; font-weight: 700;">Important Student Information</h3>
+                    <p style="margin: 0 0 10px 0; color: #374151; font-size: 14px; line-height: 1.6;">
+                      <strong>Where to Meet:</strong> We meet on the practice tee, located behind the clubhouse. Look for the black and white Titleist tent.
                     </p>
-                    <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-                      <strong>Equipment:</strong> If you have clubs bring them with you. If not, clubs are provided for you at no cost and we prefer that you don't buy clubs until after you start your class. When you're ready we will recommend the appropriate clubs to help you lower your scores and increase your enjoyment of the game.
+                    <p style="margin: 0 0 10px 0; color: #374151; font-size: 14px; line-height: 1.6;">
+                      <strong>Equipment:</strong> If you have clubs, bring them with you. If not, clubs are provided at no cost — we prefer you wait to purchase clubs until after starting your class so we can recommend the right fit.
                     </p>
-                    <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-                      <strong>Weather Policy:</strong> Golf classes will be held outside, so check the weather forecast on the day of your class and dress accordingly. In the event of inclement weather, the class will be postponed and rescheduled for a later date. An Academy staff member will notify you by email or text when a class is cancelled.
+                    <p style="margin: 0 0 10px 0; color: #374151; font-size: 14px; line-height: 1.6;">
+                      <strong>Weather Policy:</strong> Classes are held outdoors; please dress for the forecast. In the event of inclement weather, we will reschedule and notify you by email or text.
                     </p>
-                    <p style="margin: 0 0 12px 0; color: #374151; font-size: 15px; line-height: 1.6;">
-                      <strong>Attendance:</strong> If you have to miss a class, we will do our best to accommodate a make-up session on another day. Just contact a member of the Academy staff and we will do our best to fulfill your request. We encourage you to contact the Academy directly with any questions about your program or any other programs we offer. 
-                    </p>
-                    <p style="margin: 0 0 0 0; color: #374151; font-size: 15px; line-height: 1.6; font-weight: 500;">
-                      Again, thank you for selecting our Academy and we look forward to seeing you on the golf course this season.
+                    <p style="margin: 0; color: #374151; font-size: 14px; line-height: 1.6;">
+                      <strong>Attendance:</strong> If you need to miss a session, contact Academy staff and we will do our best to arrange a make-up session.
                     </p>
                   </div>
 
                   <!-- Registration Items -->
-                  <h2 style="margin: 0 0 16px 0; color: #1f2937; font-size: 20px; border-bottom: 2px solid #e5e7eb; padding-bottom: 8px;">
+                  <h2 style="margin: 0 0 14px 0; color: #111827; font-size: 18px; font-weight: 700; border-bottom: 2px solid #e5e7eb; padding-bottom: 8px;">
                     Registration Details
                   </h2>
                   ${itemsHtml}
-                </td>
-              </tr>
 
-              <!-- Signature -->
-              <tr>
-                <td style="padding: 0 40px 24px 40px;">
-                  <div style="border-top: 1px solid #e5e7eb; padding-top: 20px;">
-                    <p style="margin: 0 0 2px 0; color: #374151; font-size: 14px; font-weight: 600;">Paul Toski, PGA</p>
-                    <p style="margin: 0 0 2px 0; color: #6b7280; font-size: 13px;">Member</p>
-                    <p style="margin: 0 0 2px 0; color: #6b7280; font-size: 13px;">Toski Golf Academy</p>
-                    <p style="margin: 0; color: #6b7280; font-size: 13px;">
-                      <a href="tel:+12485633561" style="color: #166534; text-decoration: none;">(248) 563-3561</a>
-                    </p>
-                  </div>
-                </td>
-              </tr>
-
-              <!-- Contact Section -->
-              <tr>
-                <td style="padding: 0 40px 20px 40px;">
-                  <div style="border-top: 1px solid #e5e7eb; padding-top: 24px; text-align: center;">
-                    <h3 style="margin: 0 0 12px 0; color: #374151; font-size: 16px;">Questions? Contact Us</h3>
-                    <p style="margin: 0 0 4px 0; color: #6b7280; font-size: 14px;">
-                      Email: <a href="mailto:info@toskigolfacademy.com" style="color: #166534; text-decoration: none;">info@toskigolfacademy.com</a>
-                    </p>
-                    <p style="margin: 0; color: #6b7280; font-size: 14px;">
-                      Phone: <a href="tel:+12485633561" style="color: #166534; text-decoration: none;">(248) 563-3561</a>
-                    </p>
-                  </div>
-                </td>
-              </tr>
-
-              <!-- Receipt-style pricing summary at the bottom -->
-              <tr>
-                <td style="padding: 0 40px 30px 40px;">
-                  <div style="border-top: 1px solid #e5e7eb; padding-top: 16px;">
-                    <p style="margin: 0 0 8px 0; color: #9ca3af; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">Order Summary</p>
+                  <!-- Order Summary -->
+                  <div style="background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 18px 20px; margin: 20px 0 24px 0;">
+                    <p style="margin: 0 0 10px 0; color: #6b7280; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;">Order Summary</p>
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                       ${receiptItemsHtml}
                       <tr>
-                        <td style="padding: 8px 0 0 0; color: #374151; font-size: 13px; font-weight: 600; border-top: 1px solid #e5e7eb;">
+                        <td style="padding: 12px 0 0 0; color: #111827; font-size: 16px; font-weight: 700; border-top: 2px solid #e5e7eb;">
                           Total
                         </td>
-                        <td style="padding: 8px 0 0 0; color: #374151; font-size: 13px; font-weight: 600; text-align: right; border-top: 1px solid #e5e7eb;">
+                        <td style="padding: 12px 0 0 0; color: #166534; font-size: 18px; font-weight: 700; text-align: right; border-top: 2px solid #e5e7eb;">
                           $${totalAmount}
                         </td>
                       </tr>
@@ -347,14 +319,29 @@ function generateConfirmationEmailHtml(params: EmailParams): string {
                 </td>
               </tr>
 
+              <!-- Contact Us -->
+              <tr>
+                <td style="padding: 0 40px 28px 40px;">
+                  <div style="border-top: 1px solid #e5e7eb; padding-top: 22px; text-align: center;">
+                    <h3 style="margin: 0 0 8px 0; color: #111827; font-size: 16px; font-weight: 700;">Questions? Contact Us</h3>
+                    <p style="margin: 0 0 4px 0; color: #6b7280; font-size: 14px;">
+                      Email: <a href="mailto:info@toskigolfacademy.com" style="color: #166534; text-decoration: none; font-weight: 500;">info@toskigolfacademy.com</a>
+                    </p>
+                    <p style="margin: 0; color: #6b7280; font-size: 14px;">
+                      Phone: <a href="tel:+12485633561" style="color: #166534; text-decoration: none; font-weight: 500;">(248) 563-3561</a>
+                    </p>
+                  </div>
+                </td>
+              </tr>
+
               <!-- Footer -->
               <tr>
-                <td style="background-color: #f9fafb; padding: 24px 40px; border-top: 1px solid #e5e7eb;">
+                <td style="background-color: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb;">
                   <p style="margin: 0; color: #9ca3af; font-size: 12px; text-align: center;">
                     &copy; ${new Date().getFullYear()} Toski Golf Academy. All rights reserved.
                   </p>
-                  <p style="margin: 8px 0 0 0; color: #9ca3af; font-size: 11px; text-align: center;">
-                    This email was sent to ${to} regarding your registration.
+                  <p style="margin: 6px 0 0 0; color: #9ca3af; font-size: 11px; text-align: center;">
+                    This confirmation was sent to ${to}.
                   </p>
                 </td>
               </tr>
@@ -399,23 +386,12 @@ Child's Age: ${item.formData.childAge}`;
 
       const location = getLocationByDate(item.startDate);
 
-      let classInfo = "";
-      if (item.sessionDates && item.sessionDates.length > 0) {
-        classInfo = `Your class begins on ${item.sessionDates[0].date} at ${item.sessionDates[0].time}, at ${location.full}.`;
-      } else if (item.sessionInfo) {
-        classInfo = `Your class begins on ${item.sessionInfo}, at ${location.full}.`;
-      } else {
-        classInfo = `Your class will be held at ${location.full}.`;
-      }
-
       return `
-${index + 1}. ${item.programName} (${item.registrationType === "junior" ? "Junior Program" : "Adult Program"})
+${index + 1}. ${item.programName}
    Participant: ${participantName}
    ${item.sessionInfo ? `Session: ${item.sessionInfo}` : ""}
    Location: ${location.name}
    ${contactInfo}
-
-   ${classInfo}
 
    We will meet on the practice tee, which is located behind the clubhouse. Look for the black and white Titleist tent. If you have clubs bring them with you. If not, clubs are provided for you at no cost and we prefer that you don't buy clubs until after you start your class. When you're ready we will recommend the appropriate clubs to help you lower your scores and increase your enjoyment of the game.
 
@@ -428,7 +404,7 @@ ${index + 1}. ${item.programName} (${item.registrationType === "junior" ? "Junio
   const receiptText = items
     .map(
       (item) =>
-        `  ${item.programName} (${item.registrationType === "junior" ? "Junior" : "Adult"}) — $${item.price}`,
+        `  ${item.programName} — $${item.price}`,
     )
     .join("\n");
 
@@ -446,11 +422,6 @@ REGISTRATION DETAILS
 ${itemsText}
 
 Again, thank you for selecting our Academy and we look forward to seeing you on the golf course this season.
-
-Paul Toski, PGA
-Member
-Toski Golf Academy
-(248) 563-3561
 
 QUESTIONS? CONTACT US
 ---------------------
@@ -481,7 +452,9 @@ export async function sendRegistrationConfirmationEmail(
       return { success: false, error: "Email service not configured" };
     }
 
-    const html = generateConfirmationEmailHtml(params);
+    const logoAttachments = getLogoAttachment();
+    const logoSrc = logoAttachments.length > 0 ? `cid:${LOGO_CID}` : LOGO_URL;
+    const html = generateConfirmationEmailHtml(params, logoSrc);
     const text = generateConfirmationEmailText(params);
 
     const { data, error } = await resend.emails.send({
@@ -490,6 +463,7 @@ export async function sendRegistrationConfirmationEmail(
       subject: `Registration Confirmation - Toski Golf Academy`,
       html,
       text,
+      ...(logoAttachments.length > 0 ? { attachments: logoAttachments } : {}),
     });
 
     if (error) {
@@ -503,6 +477,139 @@ export async function sendRegistrationConfirmationEmail(
     return { success: true };
   } catch (error) {
     console.error("Error sending confirmation email:", error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : "Unknown error",
+    };
+  }
+}
+
+export interface ScheduleConflictEmailParams {
+  bookingTitle: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  conflictingEvents: Array<{
+    summary: string;
+    startTime: string;
+    endTime: string;
+  }>;
+  source?: string;
+}
+
+/**
+ * Send a plain-text schedule conflict alert email to SITE_OWNER_EMAIL when a
+ * booked lesson/session overlaps an external busy event on Google Calendar.
+ */
+export async function sendScheduleConflictEmail(
+  params: ScheduleConflictEmailParams,
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const ownerEmail = process.env.SITE_OWNER_EMAIL?.trim();
+    if (!ownerEmail) {
+      console.warn(
+        "[Email] SITE_OWNER_EMAIL is not configured; skipping schedule conflict alert.",
+      );
+      return { success: false, error: "SITE_OWNER_EMAIL not configured" };
+    }
+
+    if (!process.env.EMAIL_API_KEY) {
+      console.error("EMAIL_API_KEY is not configured");
+      return { success: false, error: "Email service not configured" };
+    }
+
+    const conflictsList = params.conflictingEvents
+      .map(
+        (ev, idx) =>
+          `${idx + 1}. ${ev.summary} (${ev.startTime} - ${ev.endTime})`,
+      )
+      .join("\n");
+
+    const text = [
+      "Schedule Conflict Alert - Toski Golf Academy",
+      "============================================",
+      "",
+      `A new booking overlaps with an existing busy event on your Google Calendar:`,
+      "",
+      `Booked Session: ${params.bookingTitle}`,
+      `Date: ${params.date}`,
+      `Start Time: ${params.startTime}`,
+      `End Time: ${params.endTime}`,
+      ...(params.source ? [`Source: ${params.source}`] : []),
+      "",
+      "Conflicting Google Calendar Event(s):",
+      conflictsList,
+      "",
+      "Please review your Google Calendar and CRM schedule to resolve this conflict.",
+    ].join("\n");
+
+    const { error } = await resend.emails.send({
+      from: DEFAULT_FROM_EMAIL,
+      to: [ownerEmail],
+      subject: `Schedule Conflict Detected: ${params.date} (${params.startTime} - ${params.endTime})`,
+      text,
+    });
+
+    if (error) {
+      console.error("Failed to send schedule conflict email:", error);
+      return { success: false, error: error.message };
+    }
+
+    return { success: true };
+  } catch (error) {
+    console.error("Error sending schedule conflict email:", error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : "Unknown error",
+    };
+  }
+}
+
+export async function sendOrderRefundedConflictEmail(params: {
+  to: string;
+  customerName: string;
+  reason: string;
+  refundAmount?: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    if (!process.env.EMAIL_API_KEY) {
+      console.error("EMAIL_API_KEY is not configured");
+      return { success: false, error: "Email service not configured" };
+    }
+
+    const amountLine = params.refundAmount
+      ? `A full refund of $${params.refundAmount} has been automatically issued back to your original payment method. Please allow 5-10 business days for your bank to post the refund.`
+      : `No charge was completed for this order.`;
+
+    const text = [
+      `Hi ${params.customerName || "there"},`,
+      "",
+      "We're sorry — while your checkout was processing, one or more items in your order became unavailable because another customer completed booking just moments before:",
+      "",
+      params.reason,
+      "",
+      amountLine,
+      "",
+      "Please visit toskigolfacademy.com to select another available time or session, or contact us at info@toskigolfacademy.com / (248) 563-3561 if you need assistance.",
+      "",
+      "Toski Golf Academy",
+    ].join("\n");
+
+    const { error } = await resend.emails.send({
+      from: DEFAULT_FROM_EMAIL,
+      to: [params.to],
+      subject: "Order Unavailable & Refunded - Toski Golf Academy",
+      text,
+    });
+
+    if (error) {
+      console.error("Failed to send conflict refund email:", error);
+      return { success: false, error: error.message };
+    }
+
+    return { success: true };
+  } catch (error) {
+    console.error("Error sending conflict refund email:", error);
     return {
       success: false,
       error: error instanceof Error ? error.message : "Unknown error",

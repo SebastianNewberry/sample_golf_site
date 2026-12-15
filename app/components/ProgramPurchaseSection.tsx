@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import Link from "next/link";
 import { AddToCartButton } from "@/app/components/AddToCartButton";
 import { BuyNowButton } from "@/app/components/BuyNowButton";
 import { QuantitySelect } from "@/app/components/QuantitySelect";
-import { Calendar, CalendarClock, Phone, AlertCircle } from "lucide-react";
+import { ArrowRight, Calendar, Check, Phone } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -17,10 +18,16 @@ import { useCart } from "@/app/components/cart/CartContext";
 import { formatPrice } from "@/lib/utils";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
 import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
+import { MobileProgramStickyBar } from "@/app/components/MobileProgramStickyBar";
+import {
+  getAddToCartButtonClass,
+  getBuyNowButtonClass,
+} from "@/app/components/program-page-layout";
 import { getPurchaseBlockReason } from "@/lib/purchase-availability";
 import {
   type SessionDate,
   formatTime12h,
+  hasSessionStarted,
   parseLocalDate,
 } from "@/lib/session-schedule";
 
@@ -156,9 +163,7 @@ function isSessionSelectedCheck(sessionId: string): boolean {
 }
 
 function isSessionUnavailable(session: Session): boolean {
-  const isStarted = session.startDate
-    ? new Date() > new Date(session.startDate)
-    : false;
+  const isStarted = hasSessionStarted(session.schedule, session.startDate);
   return isStarted || (session.isBooked ?? false);
 }
 
@@ -204,6 +209,20 @@ export function ProgramPurchaseSection({
     remaining: number;
   } | null>(null);
   const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
+  const [showAdded, setShowAdded] = useState(false);
+  const addedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (addedTimerRef.current) window.clearTimeout(addedTimerRef.current);
+    };
+  }, []);
+
+  const handleAddedToCart = () => {
+    setShowAdded(true);
+    if (addedTimerRef.current) window.clearTimeout(addedTimerRef.current);
+    addedTimerRef.current = window.setTimeout(() => setShowAdded(false), 3000);
+  };
 
   const selectedSession = controlledSessionId ?? internalSessionId;
   const setSelectedSession = onSessionChange ?? setInternalSessionId;
@@ -211,6 +230,7 @@ export function ProgramPurchaseSection({
   const { items, isLoading: isCartLoading } = useCart();
   const { isIdActive } = useProgramVisibility();
   const isProgramActive = isIdActive(programId);
+  const purchaseSectionRef = useRef<HTMLDivElement>(null);
 
   // Only treat availability as resolved when it matches the currently selected session
   const availability =
@@ -296,6 +316,7 @@ export function ProgramPurchaseSection({
 
   return (
     <>
+      <div ref={purchaseSectionRef} className="scroll-mt-20">
       {/* Price Header */}
       <div className="text-center pb-4 border-b border-gray-100 mb-4">
         <p className="text-5xl font-bold text-green-700">
@@ -331,9 +352,10 @@ export function ProgramPurchaseSection({
                 className="max-w-[calc(100vw-2rem)]"
               >
                 {sortSessionsAvailableFirst(sessions).map((session) => {
-                  const isStarted = session.startDate
-                    ? new Date() > new Date(session.startDate)
-                    : false;
+                  const isStarted = hasSessionStarted(
+                    session.schedule,
+                    session.startDate,
+                  );
                   const isBooked = session.isBooked ?? false;
                   const unavailable = isSessionUnavailable(session);
                   return (
@@ -376,62 +398,36 @@ export function ProgramPurchaseSection({
 
       {isSessionSelected && isAvailabilityResolved && availability && (
         <div
-          className={`mb-5 p-4 rounded-xl border flex items-start gap-3 ${
+          className={`mb-4 px-3 py-2 rounded-lg border ${
             isFull
-              ? "bg-red-50 border-red-200 text-red-700"
+              ? "bg-red-50 border-red-300 text-red-700"
               : availability.remaining <= 3
-                ? "bg-amber-50 border-amber-200 text-amber-700"
-                : "bg-green-50 border-green-200 text-green-700"
+                ? "bg-amber-50 border-amber-300 text-amber-800"
+                : "bg-gray-50 border-gray-300 text-gray-800"
           }`}
         >
-          {isFull ? (
-            <AlertCircle size={20} className="shrink-0 mt-0.5" />
-          ) : (
-            <CalendarClock size={20} className="shrink-0 mt-0.5" />
-          )}
-          <div>
-            <p className="font-bold text-sm">
-              {isFull
-                ? "Session Full"
-                : availability.remaining <= 3
-                  ? "Limited Availability"
-                  : "Spots Available"}
-            </p>
-            <p className="text-xs mt-0.5 font-medium opacity-90">
-              {isFull
-                ? currentInCart > 0
-                  ? `You have ${currentInCart} ${currentInCart === 1 ? "spot" : "spots"} in your cart, which fills the remaining capacity.`
-                  : "All spots for this session have been booked."
-                : `${availability.remaining - currentInCart} ${
-                    availability.remaining - currentInCart === 1
-                      ? "spot remains"
-                      : "spots remain"
-                  }${currentInCart > 0 ? ` (${currentInCart} in cart)` : ""}`}
-            </p>
-          </div>
+          <p className="font-semibold text-xs leading-tight">
+            {isFull
+              ? "Session Full"
+              : availability.remaining <= 3
+                ? "Limited Availability"
+                : "Spots Available"}
+          </p>
+          <p className="text-[11px] mt-0.5 text-current/80 leading-tight">
+            {isFull
+              ? currentInCart > 0
+                ? `You have ${currentInCart} ${currentInCart === 1 ? "spot" : "spots"} in your cart, which fills the remaining capacity.`
+                : "All spots for this session have been booked."
+              : `${availability.remaining - currentInCart} ${
+                  availability.remaining - currentInCart === 1
+                    ? "spot remains"
+                    : "spots remain"
+                }${currentInCart > 0 ? ` (${currentInCart} in cart)` : ""}`}
+          </p>
         </div>
       )}
 
-      <div className="space-y-3">
-        <DisabledActionTooltip reason={purchaseBlockReason}>
-          <BuyNowButton
-            programId={programId}
-            programSessionId={selectedSession || undefined}
-            registrationType={registrationType}
-            price={programPrice}
-            quantity={quantity}
-            className={`w-full py-3.5 font-bold text-base rounded-xl shadow-md enabled:hover:shadow-lg transition-colors ${
-              !isDisabled
-                ? "bg-orange-500 enabled:hover:bg-orange-600 text-white"
-                : "bg-gray-200 text-gray-400"
-            } ${purchaseBlockReason ? "pointer-events-none" : ""}`}
-            size="lg"
-            disabled={isDisabled}
-          >
-            BUY NOW
-          </BuyNowButton>
-        </DisabledActionTooltip>
-
+      <div className="grid grid-cols-2 gap-2.5">
         <DisabledActionTooltip reason={purchaseBlockReason}>
           <AddToCartButton
             programId={programId}
@@ -439,18 +435,50 @@ export function ProgramPurchaseSection({
             registrationType={registrationType}
             price={programPrice}
             quantity={quantity}
-            className={`w-full py-3.5 font-bold text-base border-2 rounded-xl transition-colors ${
-              !isDisabled
-                ? "bg-green-50 text-green-700 enabled:hover:bg-green-200 enabled:hover:border-green-700 border-green-600"
-                : "border-gray-200 text-gray-400 bg-gray-50"
-            } ${purchaseBlockReason ? "pointer-events-none" : ""}`}
-            size="lg"
+            onAdded={handleAddedToCart}
+            className={`${getAddToCartButtonClass(isDisabled)} ${
+              purchaseBlockReason ? "pointer-events-none" : ""
+            }`}
+            size="sm"
             disabled={isDisabled}
           >
-            ADD TO CART
+            Add to Cart
           </AddToCartButton>
         </DisabledActionTooltip>
+
+        <DisabledActionTooltip reason={purchaseBlockReason}>
+          <BuyNowButton
+            programId={programId}
+            programSessionId={selectedSession || undefined}
+            registrationType={registrationType}
+            price={programPrice}
+            quantity={quantity}
+            className={`${getBuyNowButtonClass(isDisabled)} ${
+              purchaseBlockReason ? "pointer-events-none" : ""
+            }`}
+            size="sm"
+            disabled={isDisabled}
+          >
+            Buy Now
+          </BuyNowButton>
+        </DisabledActionTooltip>
       </div>
+
+      {showAdded && (
+        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/80 px-3 py-2 text-xs animate-in fade-in slide-in-from-top-1">
+          <span className="flex items-center gap-1.5 font-medium text-green-800">
+            <Check className="h-3.5 w-3.5 text-green-600 shrink-0" />
+            Added to cart
+          </span>
+          <Link
+            href="/cart"
+            className="inline-flex items-center gap-1 font-semibold text-green-700 hover:text-green-900 transition-colors shrink-0"
+          >
+            View Cart
+            <ArrowRight className="h-3 w-3" />
+          </Link>
+        </div>
+      )}
 
       {/* Call Option */}
       <div className="mt-8 pt-6 border-t flex flex-col items-center justify-center text-center">
@@ -465,7 +493,15 @@ export function ProgramPurchaseSection({
           Call to Schedule: (248) 563-3561
         </a>
       </div>
+      </div>
 
+      <MobileProgramStickyBar
+        targetRef={purchaseSectionRef}
+        priceLabel={`$${formatPrice(programPrice)}`}
+        sublabel={duration}
+        ctaLabel="Select Session"
+        enabled={isProgramActive && !allSessionsUnavailable}
+      />
     </>
   );
 }

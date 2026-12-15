@@ -53,5 +53,22 @@ export const programCardImageFrameJuniorPrivate =
 
 export const programCardImageClass = "h-full w-full object-cover";
 
+/** Shared Add to Cart / Buy Now button styling across all program pages (group, private, series). */
+export function getAddToCartButtonClass(disabled: boolean): string {
+  return `w-full h-11 px-2.5 sm:px-3 font-semibold text-sm whitespace-nowrap border rounded-lg shadow-none transition-colors flex items-center justify-center disabled:opacity-100 ${
+    disabled
+      ? "bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed"
+      : "bg-green-50 text-green-700 border-green-600 enabled:hover:bg-green-100 enabled:hover:border-green-700 cursor-pointer"
+  }`;
+}
+
+export function getBuyNowButtonClass(disabled: boolean): string {
+  return `w-full h-11 px-2.5 sm:px-3 font-semibold text-sm whitespace-nowrap border border-transparent rounded-lg transition-colors flex items-center justify-center disabled:opacity-100 ${
+    disabled
+      ? "bg-gray-200 text-gray-400 shadow-none cursor-not-allowed"
+      : "bg-orange-500 text-white shadow-sm enabled:hover:bg-orange-600 enabled:hover:shadow cursor-pointer"
+  }`;
+}
+
 /** @deprecated Use programPageContent */
 export const programPageShell = programPageContent;

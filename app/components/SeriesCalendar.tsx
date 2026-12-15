@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
-import { format, parseISO } from "date-fns";
+import { format } from "date-fns";
+import { normalizeDateString, parseLocalDate } from "@/lib/session-schedule";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,6 +24,7 @@ export interface SeriesSlot {
 export interface SlotCapacity {
   enrolled: number;
   capacity: number;
+  inCart?: number;
 }
 
 export interface SeriesCalendarProps {
@@ -64,19 +66,24 @@ export function SeriesCalendar({
     setIsMounted(true);
   }, []);
 
-  // Filter out past dates
+  // Filter out past dates (normalize YYYY-MM-DD safely)
   const filteredSlots = useMemo(() => {
     const now = new Date();
     const nowEST = new Date(
       now.toLocaleString("en-US", { timeZone: "America/New_York" }),
     );
 
-    return availableSlots.filter((slot) => {
-      const [h, m] = slot.startTime.split(":").map(Number);
-      const slotDate = new Date(slot.date + "T00:00:00");
-      slotDate.setHours(h, m, 0, 0);
-      return slotDate > nowEST;
-    });
+    return availableSlots
+      .map((slot) => ({
+        ...slot,
+        date: normalizeDateString(slot.date),
+      }))
+      .filter((slot) => {
+        const [h, m] = slot.startTime.split(":").map(Number);
+        const slotDate = parseLocalDate(slot.date);
+        slotDate.setHours(h, m, 0, 0);
+        return slotDate > nowEST;
+      });
   }, [availableSlots]);
 
   // Sort by date
@@ -93,7 +100,7 @@ export function SeriesCalendar({
   const handleSlotClick = (slot: SeriesSlot) => {
     // Check if already selected
     const isSelected = selectedSlots.some(
-      (s) => s.date === slot.date && s.startTime === slot.startTime,
+      (s) => normalizeDateString(s.date) === slot.date && s.startTime === slot.startTime,
     );
 
     if (isSelected) {
@@ -101,16 +108,15 @@ export function SeriesCalendar({
       return;
     }
 
-    // Check if in cart
-    const isInCart = inCartSlots.some(
-      (s) => s.date === slot.date && s.startTime === slot.startTime,
-    );
-    if (isInCart) return;
-
-    // Check capacity
+    // Check capacity (DB enrollments + spots already in cart)
     const key = `${slot.date}|${slot.startTime}`;
     const cap = slotCapacities[key];
-    if (cap && cap.enrolled >= cap.capacity) return;
+    const inCartCount =
+      cap?.inCart ??
+      inCartSlots.filter(
+        (s) => normalizeDateString(s.date) === slot.date && s.startTime === slot.startTime,
+      ).length;
+    if (cap && cap.enrolled + inCartCount >= cap.capacity) return;
 
     // Check if max reached
     if (selectedSlots.length >= maxSlots) return;
@@ -172,29 +178,32 @@ export function SeriesCalendar({
                 {sortedSlots.map((slot) => {
                   const key = `${slot.date}|${slot.startTime}`;
                   const cap = slotCapacities[key];
-                  const isFull = cap ? cap.enrolled >= cap.capacity : false;
+                  const inCartCount =
+                    cap?.inCart ??
+                    inCartSlots.filter(
+                      (s) =>
+                        normalizeDateString(s.date) === slot.date &&
+                        s.startTime === slot.startTime,
+                    ).length;
+                  const usedSpots = (cap?.enrolled ?? 0) + inCartCount;
+                  const isFull = cap ? usedSpots >= cap.capacity : false;
                   const spotsLeft = cap
-                    ? cap.capacity - cap.enrolled
+                    ? Math.max(0, cap.capacity - usedSpots)
                     : undefined;
 
                   const isSelected = selectedSlots.some(
                     (s) =>
-                      s.date === slot.date &&
+                      normalizeDateString(s.date) === slot.date &&
                       s.startTime === slot.startTime,
                   );
 
-                  const isInCart = inCartSlots.some(
-                    (s) =>
-                      s.date === slot.date &&
-                      s.startTime === slot.startTime,
-                  );
+                  const isInCart = inCartCount > 0;
 
                   const isDisabled =
                     isFull ||
-                    isInCart ||
                     (selectedSlots.length >= maxSlots && !isSelected);
 
-                  const displayDate = parseISO(slot.date);
+                  const displayDate = parseLocalDate(slot.date);
 
                   return (
                     <button
@@ -205,12 +214,12 @@ export function SeriesCalendar({
                         "w-full p-4 rounded-xl border-2 transition-all text-left flex items-center justify-between gap-4",
                         isSelected
                           ? "bg-[hsl(var(--golf-green))]/10 border-[hsl(var(--golf-green))] shadow-md"
-                          : isInCart
-                            ? "bg-blue-50 border-blue-200 opacity-70 cursor-default"
-                            : isFull
-                              ? "bg-red-50 border-red-200 opacity-60 cursor-not-allowed"
-                              : isDisabled
-                                ? "bg-gray-50 border-gray-100 opacity-50 cursor-not-allowed"
+                          : isFull
+                            ? "bg-red-50 border-red-200 opacity-60 cursor-not-allowed"
+                            : isDisabled
+                              ? "bg-gray-50 border-gray-100 opacity-50 cursor-not-allowed"
+                              : isInCart
+                                ? "bg-blue-50/40 border-blue-200 hover:border-green-300 hover:bg-green-50 hover:shadow-md cursor-pointer"
                                 : "bg-white border-gray-100 hover:border-green-300 hover:bg-green-50 hover:shadow-md cursor-pointer",
                       )}
                     >
@@ -244,7 +253,13 @@ export function SeriesCalendar({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
+                        {isInCart && (
+                          <span className="text-xs bg-blue-100 text-blue-700 font-semibold px-2.5 py-1 rounded-full">
+                            {inCartCount} in cart
+                          </span>
+                        )}
+
                         {/* Capacity badge */}
                         {cap && (
                           <div
@@ -259,7 +274,9 @@ export function SeriesCalendar({
                           >
                             <Users className="w-3 h-3" />
                             {isFull
-                              ? "Full"
+                              ? isInCart
+                                ? "Full (In Cart)"
+                                : "Full"
                               : `${spotsLeft} spot${spotsLeft !== 1 ? "s" : ""} left`}
                           </div>
                         )}
@@ -280,12 +297,6 @@ export function SeriesCalendar({
                               />
                             </svg>
                           </div>
-                        )}
-
-                        {isInCart && (
-                          <span className="text-xs text-blue-600 font-medium">
-                            In Cart
-                          </span>
                         )}
                       </div>
                     </button>
@@ -324,7 +335,7 @@ export function SeriesCalendar({
               <div className="flex-1 p-6 space-y-3 overflow-y-auto min-h-0">
                 {selectedSlots.length > 0 ? (
                   selectedSlots.map((slot, idx) => {
-                    const displayDate = parseISO(slot.date);
+                    const displayDate = parseLocalDate(normalizeDateString(slot.date));
                     return (
                       <div
                         key={idx}

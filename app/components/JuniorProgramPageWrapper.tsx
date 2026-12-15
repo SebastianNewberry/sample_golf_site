@@ -9,7 +9,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { SessionCalendar } from "@/app/components/SessionCalendar";
-import { parseSchedule } from "@/lib/session-schedule";
+import { hasSessionStarted, parseSchedule } from "@/lib/session-schedule";
 import { ProgramSidebarHeader } from "@/app/components/ProgramSidebarHeader";
 import { ProgramSidebarNav } from "@/app/components/ProgramSidebarNav";
 import { useProgramSidebarNav } from "@/lib/use-program-sidebar-nav";
@@ -42,9 +42,7 @@ export function JuniorProgramPageWrapper({
   initialSessionId,
 }: JuniorProgramPageWrapperProps) {
   const isSessionUnavailable = (session: SessionWithEnrollment) => {
-    const schedule = session.schedule ? parseSchedule(session.schedule) : null;
-    const startDate = schedule && schedule.length > 0 ? new Date(schedule[0].date) : null;
-    const isStarted = startDate ? new Date() > startDate : false;
+    const isStarted = hasSessionStarted(session.schedule, session.startDate);
     return isStarted || (session.isBooked ?? false);
   };
 
@@ -77,13 +75,7 @@ export function JuniorProgramPageWrapper({
     if (val) {
       const session = sessions.find((s) => s.id === val);
       if (session) {
-        const schedule = session.schedule
-          ? parseSchedule(session.schedule)
-          : null;
-        const startDate =
-          schedule && schedule.length > 0 ? new Date(schedule[0].date) : null;
-        const isStarted = startDate ? new Date() > startDate : false;
-        const isUnavailable = isStarted || (session.isBooked ?? false);
+        const isUnavailable = isSessionUnavailable(session);
 
         if (!isUnavailable) {
           setPurchaseSessionId(val);
@@ -143,15 +135,7 @@ export function JuniorProgramPageWrapper({
 
         <SessionSchedulePanel
           footnote={
-            sessions.some((s) => {
-              const schedule = s.schedule ? parseSchedule(s.schedule) : null;
-              const startDate =
-                schedule && schedule.length > 0
-                  ? new Date(schedule[0].date)
-                  : null;
-              const isStarted = startDate ? new Date() > startDate : false;
-              return isStarted || (s.isBooked ?? false);
-            }) ? (
+            sessions.some((s) => isSessionUnavailable(s)) ? (
               <p className="text-xs text-red-500 mt-2 font-medium">
                 * Call to inquire about joining past sessions that have already
                 started or are sold out
@@ -171,13 +155,10 @@ export function JuniorProgramPageWrapper({
                 const schedule = session.schedule
                   ? parseSchedule(session.schedule)
                   : null;
-                const startDate =
-                  schedule && schedule.length > 0
-                    ? new Date(schedule[0].date)
-                    : null;
-                const isStarted = startDate
-                  ? new Date() > startDate
-                  : false;
+                const isStarted = hasSessionStarted(
+                  session.schedule,
+                  session.startDate,
+                );
 
                 return (
                   <AccordionItem

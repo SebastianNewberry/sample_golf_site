@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ShoppingCart, Check } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCart } from "@/app/components/cart/CartContext";
 import { checkSessionAvailability } from "@/app/actions/cart";
@@ -19,6 +19,8 @@ interface AddToCartButtonProps {
   size?: "default" | "sm" | "lg";
   children?: React.ReactNode;
   disabled?: boolean;
+  /** Optional callback when added; when provided, suppresses inline confirmation so parent can place it below a button grid. */
+  onAdded?: () => void;
 }
 
 export function AddToCartButton({
@@ -32,6 +34,7 @@ export function AddToCartButton({
   children,
   disabled = false,
   quantity = 1,
+  onAdded,
 }: AddToCartButtonProps) {
   const { addItem, items } = useCart();
   const [isAdding, setIsAdding] = useState(false);
@@ -99,9 +102,16 @@ export function AddToCartButton({
     setIsAdding(false);
 
     if (result.success) {
-      setShowAdded(true);
-      if (successTimer.current) window.clearTimeout(successTimer.current);
-      successTimer.current = window.setTimeout(() => setShowAdded(false), 3000);
+      if (onAdded) {
+        onAdded();
+      } else {
+        setShowAdded(true);
+        if (successTimer.current) window.clearTimeout(successTimer.current);
+        successTimer.current = window.setTimeout(
+          () => setShowAdded(false),
+          3000,
+        );
+      }
     } else {
       showError(result.error || "Failed to add");
     }
@@ -116,21 +126,26 @@ export function AddToCartButton({
         className={cn(
           variant === "default" && "bg-orange-500 enabled:hover:bg-orange-600",
           className,
-          isAdding && "opacity-60 cursor-not-allowed",
+          isAdding &&
+            "bg-gray-50 border-gray-200 text-gray-400 shadow-none disabled:opacity-100 cursor-not-allowed",
         )}
         variant={variant}
         size={size}
       >
-        <ShoppingCart className="mr-2 h-4 w-4" />
         {children || "Add to Cart"}
       </Button>
       {showAdded && (
-        <div className="mt-2 flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
-          <Check className="h-3.5 w-3.5 shrink-0" />
-          <span>Added to cart</span>
-          <span className="text-gray-300">·</span>
-          <Link href="/cart" className="underline underline-offset-2 hover:text-green-800">
-            View cart
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/80 px-3 py-1.5 text-xs animate-in fade-in slide-in-from-top-1">
+          <span className="flex items-center gap-1.5 font-medium text-green-800">
+            <Check className="h-3.5 w-3.5 text-green-600 shrink-0" />
+            Added to cart
+          </span>
+          <Link
+            href="/cart"
+            className="inline-flex items-center gap-1 font-semibold text-green-700 hover:text-green-900 transition-colors shrink-0"
+          >
+            View Cart
+            <ArrowRight className="h-3 w-3" />
           </Link>
         </div>
       )}

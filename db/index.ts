@@ -1,23 +1,32 @@
 import "server-only";
 
-// for seeding the database
-
-// import { drizzle } from "drizzle-orm/neon-http";
-// import { neon } from "@neondatabase/serverless";
-// import * as schema from "./schema";
-
-// const sql = neon(process.env.DATABASE_URL! || ""); // add database url manually if using db-seed script
-
-// export const db = drizzle(sql, { schema });
-
-import { neon, neonConfig } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-http";
+import { neon, Pool } from "@neondatabase/serverless";
+import { drizzle as drizzleHttp } from "drizzle-orm/neon-http";
+import { drizzle as drizzleServerless } from "drizzle-orm/neon-serverless";
 import * as schema from "./schema";
-
-// This caches the connection in serverless environments to improve performance
-
 
 const sql = neon(process.env.DATABASE_URL!);
 
-// Passing { schema } ensures db.select() and db.query are fully typed
-export const db = drizzle(sql, { schema });
+// Stateless HTTP client for fast reads and single-statement writes
+export const db = drizzleHttp(sql, { schema });
+
+type ServerlessDb = ReturnType<typeof drizzleServerless<typeof schema>>;
+export type DbTransaction = Parameters<
+  Parameters<ServerlessDb["transaction"]>[0]
+>[0];
+
+/**
+ * Execute an interactive PostgreSQL transaction over a short-lived Neon Pool
+ * connection and guarantee the Pool is closed cleanly when finished.
+ */
+export async function withTransaction<T>(
+  fn: (tx: DbTransaction) => Promise<T>,
+): Promise<T> {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL! });
+  try {
+    const txDb = drizzleServerless(pool, { schema });
+    return await txDb.transaction(fn);
+  } finally {
+    await pool.end();
+  }
+}

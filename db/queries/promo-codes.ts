@@ -1,8 +1,8 @@
 import "server-only";
 
-import { db } from "@/db";
+import { db, withTransaction, type DbTransaction } from "@/db";
 import { promoCode, promoCodeRedemption } from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 
 export async function getPromoCodeByCode(code: string) {
   const result = await db
@@ -18,46 +18,99 @@ export async function incrementPromoCodeUses(id: string) {
     .set({
       currentUses: sql`${promoCode.currentUses} + 1`,
     })
-    .where(eq(promoCode.id, id))
+    .where(
+      and(
+        eq(promoCode.id, id),
+        or(
+          isNull(promoCode.maxUses),
+          lt(promoCode.currentUses, promoCode.maxUses),
+        ),
+      ),
+    )
     .returning();
 
-  return updated;
+  return updated || null;
 }
 
-export async function recordPromoCodeRedemption(params: {
-  promoCodeId: string;
-  promoCode: string;
-  checkoutSessionId?: string;
-  stripePaymentIntentId?: string;
-  customerEmail?: string;
-  customerName?: string;
-  discountAmount: string;
-}) {
-  if (params.checkoutSessionId) {
-    const [existing] = await db
+export async function recordPromoCodeRedemption(
+  params: {
+    promoCodeId: string;
+    promoCode: string;
+    checkoutSessionId?: string;
+    stripePaymentIntentId?: string;
+    customerEmail?: string;
+    customerName?: string;
+    discountAmount: string;
+    strictMaxUses?: boolean;
+  },
+  outerTx?: DbTransaction,
+) {
+  const execute = async (tx: DbTransaction) => {
+    if (params.checkoutSessionId) {
+      const [existing] = await tx
+        .select()
+        .from(promoCodeRedemption)
+        .where(
+          eq(promoCodeRedemption.checkoutSessionId, params.checkoutSessionId),
+        )
+        .limit(1);
+
+      if (existing) return existing;
+    }
+
+    const [codeRow] = await tx
       .select()
-      .from(promoCodeRedemption)
-      .where(eq(promoCodeRedemption.checkoutSessionId, params.checkoutSessionId))
-      .limit(1);
+      .from(promoCode)
+      .where(eq(promoCode.id, params.promoCodeId))
+      .for("update");
 
-    if (existing) return existing;
+    if (!codeRow) {
+      throw new Error(`Promo code ${params.promoCodeId} not found`);
+    }
+
+    if (params.strictMaxUses) {
+      const now = new Date();
+      if (!codeRow.isActive) {
+        throw new Error("Promo code is no longer active");
+      }
+      if (codeRow.validFrom && now < new Date(codeRow.validFrom)) {
+        throw new Error("Promo code is not yet valid");
+      }
+      if (codeRow.validUntil && now > new Date(codeRow.validUntil)) {
+        throw new Error("Promo code has expired");
+      }
+      if (codeRow.maxUses !== null && codeRow.currentUses >= codeRow.maxUses) {
+        throw new Error("Promo code has reached its maximum number of uses");
+      }
+    }
+
+    const [created] = await tx
+      .insert(promoCodeRedemption)
+      .values({
+        promoCodeId: params.promoCodeId,
+        promoCode: params.promoCode.toUpperCase(),
+        checkoutSessionId: params.checkoutSessionId,
+        stripePaymentIntentId: params.stripePaymentIntentId,
+        customerEmail: params.customerEmail,
+        customerName: params.customerName,
+        discountAmount: params.discountAmount,
+      })
+      .returning();
+
+    await tx
+      .update(promoCode)
+      .set({
+        currentUses: sql`${promoCode.currentUses} + 1`,
+      })
+      .where(eq(promoCode.id, params.promoCodeId));
+
+    return created;
+  };
+
+  if (outerTx) {
+    return await execute(outerTx);
   }
-
-  const [created] = await db
-    .insert(promoCodeRedemption)
-    .values({
-      promoCodeId: params.promoCodeId,
-      promoCode: params.promoCode.toUpperCase(),
-      checkoutSessionId: params.checkoutSessionId,
-      stripePaymentIntentId: params.stripePaymentIntentId,
-      customerEmail: params.customerEmail,
-      customerName: params.customerName,
-      discountAmount: params.discountAmount,
-    })
-    .returning();
-
-  await incrementPromoCodeUses(params.promoCodeId);
-  return created;
+  return await withTransaction(execute);
 }
 
 export async function getAllPromoCodes() {

@@ -60,20 +60,43 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
     const item = items.find((i) => i.id === itemId);
     if (!item) return;
 
-    if (item.session && newQty > item.quantity) {
-      const enrolled = item.session.enrolledCount ?? 0;
-      const maxAvailable = item.session.capacity - enrolled;
-      if (newQty > maxAvailable) {
-        return;
+    const isSeries =
+      item.program?.schedulingType === "series" ||
+      item.programId === "cc6a73ca-95fb-4acb-be01-6cee4ce44475";
+    const isPrivateInstruction =
+      !isSeries &&
+      (item.program?.schedulingType === "appointment" ||
+        item.program?.type === "private" ||
+        item.program?.type === "junior_private" ||
+        item.program?.name?.toLowerCase().includes("private") ||
+        (Boolean(item.metadata) && !item.session));
+
+    const limits = getCartItemOnCourseLimits(item);
+
+    // Block increasing quantity on non-on-course private lessons (fixed player package)
+    if (isPrivateInstruction && !limits.isOnCourse && newQty > item.quantity) {
+      return;
+    }
+
+    if (newQty > item.quantity) {
+      if (typeof item.availability?.maxQuantity === "number") {
+        if (newQty > item.availability.maxQuantity) {
+          return;
+        }
+      } else if (item.session && !isSeries) {
+        const enrolled = item.session.enrolledCount ?? 0;
+        const maxAvailable = item.session.capacity - enrolled;
+        if (newQty > maxAvailable) {
+          return;
+        }
       }
     }
 
-    const limits = getCartItemOnCourseLimits(item);
     if (limits.isOnCourse && newQty > limits.max) {
       return;
     }
 
-    if (newQty > 0) updateQuantity(itemId, newQty);
+    if (newQty > 0) void updateQuantity(itemId, newQty);
   };
 
   const handleRemoveItem = (e: React.MouseEvent, itemId: string) => {
@@ -89,7 +112,7 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
           <motion.div
             initial={{ opacity: 0, y: 10, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 10, scale: 0.95 }}
+            exit={{ opacity: 0, y: 10, scale: 0.95, pointerEvents: "none" }}
             transition={{ duration: 0.2 }}
             className="w-[90vw] max-w-[400px] bg-white rounded-xl shadow-xl border border-gray-100 overflow-hidden"
           >
@@ -120,18 +143,29 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                   }
                 }
 
-                // Check if item is Private Instruction (should not allow quantity changes)
+                // Distinguish Series vs Private Instruction vs Group Session
+                const isSeries =
+                  item.program?.schedulingType === "series" ||
+                  item.programId === "cc6a73ca-95fb-4acb-be01-6cee4ce44475";
                 const isPrivateInstruction =
-                  item.program?.name?.toLowerCase().includes("private") ||
-                  (item.metadata && !item.session);
+                  !isSeries &&
+                  (item.program?.schedulingType === "appointment" ||
+                    item.program?.type === "private" ||
+                    item.program?.type === "junior_private" ||
+                    item.program?.name?.toLowerCase().includes("private") ||
+                    (Boolean(item.metadata) && !item.session));
                 const playerLimits = getCartItemOnCourseLimits(item);
 
-                // Calculate max quantity if session exists
+                // Calculate max quantity from server availability (handles Series per-slot & sibling cart items)
                 let maxQuantity = Infinity;
                 let isSoldOut = false;
                 let hasInsufficientQuantity = false;
 
-                if (item.session) {
+                if (typeof item.availability?.maxQuantity === "number") {
+                  maxQuantity = item.availability.maxQuantity;
+                  isSoldOut = maxQuantity === 0;
+                  hasInsufficientQuantity = item.quantity > maxQuantity;
+                } else if (item.session && !isSeries) {
                   const enrolled = item.session.enrolledCount ?? 0;
                   maxQuantity = Math.max(0, item.session.capacity - enrolled);
                   isSoldOut = maxQuantity === 0;
@@ -237,9 +271,17 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                             {item.quantity !== 1 ? "s" : ""}
                           </span>
                           {(() => {
+                            const isFixedPrivatePackage =
+                              isPrivateInstruction && !playerLimits.isOnCourse;
                             const atMax =
+                              isFixedPrivatePackage ||
+                              (typeof item.availability?.maxQuantity ===
+                                "number" &&
+                                item.quantity >=
+                                  item.availability.maxQuantity) ||
                               (item.session &&
                                 !isPrivateInstruction &&
+                                !isSeries &&
                                 item.quantity >= maxQuantity) ||
                               (playerLimits.isOnCourse &&
                                 item.quantity >= playerLimits.max);
@@ -261,7 +303,11 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                                     </span>
                                   </TooltipTrigger>
                                   <TooltipContent side="bottom">
-                                    <p>Session capacity reached</p>
+                                    <p>
+                                      {isFixedPrivatePackage
+                                        ? "Player count is fixed for this package"
+                                        : "Session capacity reached"}
+                                    </p>
                                   </TooltipContent>
                                 </Tooltip>
                               );

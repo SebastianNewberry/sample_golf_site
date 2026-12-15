@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2 } from "lucide-react";
+import { Flag } from "lucide-react";
 import { ProgramDetailsSection } from "./ProgramDetailsSection";
 import type { ProgramDetail } from "@/lib/program-details";
 
@@ -22,10 +22,10 @@ export function ProgramFeaturesAndDetails({
         </h2>
         <div className="space-y-3" data-program-reveal>
           {(features || []).map((feature, index) => (
-            <div key={index} className="flex items-center gap-3">
-              <CheckCircle2
-                className="text-green-600 shrink-0"
-                size={20}
+            <div key={index} className="flex items-start gap-3">
+              <Flag
+                className="text-green-600 shrink-0 mt-1"
+                size={16}
               />
               <span className="text-gray-700">{feature}</span>
             </div>

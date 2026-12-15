@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import {
   CheckCircle2,
   Phone,
@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import {
+  getAddToCartButtonClass,
+  getBuyNowButtonClass,
   programCardImageClass,
   programCardImageContainer,
   programCardImageFrameJuniorPrivate,
@@ -37,6 +39,7 @@ import { ProgramSidebarNav } from "@/app/components/ProgramSidebarNav";
 import { useProgramSidebarNav } from "@/lib/use-program-sidebar-nav";
 import { SessionSchedulePanel } from "@/app/components/SessionSchedulePanel";
 import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
+import { MobileProgramStickyBar } from "@/app/components/MobileProgramStickyBar";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
 import {
   countBookablePrivateSessions,
@@ -74,6 +77,7 @@ export function JuniorPrivateGolfInstructionClient({
   const [selectedCoachesCount, setSelectedCoachesCount] = useState<number>(0);
   const [selectedSlots, setSelectedSlots] = useState<any[]>([]); // Array of slots
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const bookingSectionRef = useRef<HTMLDivElement>(null);
   const { showNav, toggleNav } = useProgramSidebarNav();
   const { isIdActive } = useProgramVisibility();
   const isProgramActive = isIdActive(program.id);
@@ -87,18 +91,27 @@ export function JuniorPrivateGolfInstructionClient({
   };
 
   // Parse all available sessions into flat slots for the calendar, filtering out what's in cart
-  // Calculate slots currently in the cart
+  // Calculate ALL private instruction slots currently in the cart (Adult & Junior share the instructor)
   const cartSlots = useMemo(() => {
     return items
       .filter(
         (item) =>
-          item.programId === program.id && item.registrationType === "junior",
+          item.program?.schedulingType === "appointment" ||
+          item.programId === program.id ||
+          (Boolean(item.metadata) &&
+            !item.programSessionId &&
+            item.program?.schedulingType !== "series"),
       )
       .flatMap((item) => {
         try {
           if (item.metadata) {
             const data = JSON.parse(item.metadata);
-            return (data.slots || []).map((s: any) => ({
+            const raw = Array.isArray(data.slots)
+              ? data.slots
+              : data.date
+                ? [data]
+                : [];
+            return raw.map((s: { date: string; startTime: string; endTime: string }) => ({
               ...s,
               date:
                 typeof s.date === "string" && s.date.includes("-")
@@ -122,25 +135,40 @@ export function JuniorPrivateGolfInstructionClient({
     return new Date(estString);
   };
 
-  // Use the pre-calculated available slots passed from server
+  // Use the pre-calculated available slots passed from server; trim today's window
+  // instead of dropping the whole window when startTime passes
   const availableSlots = useMemo(() => {
     const nowEST = getNowEST();
+    const todayKey = format(nowEST, "yyyy-MM-dd");
+    const nowMinutes = nowEST.getHours() * 60 + nowEST.getMinutes();
+    const nextBookableMinutes = Math.ceil((nowMinutes + 1) / 30) * 30;
+    const toHHMM = (mins: number) =>
+      `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
 
-    return initialAvailableSlots
-      .map((slot) => ({
-        ...slot,
-        date:
-          typeof slot.date === "string"
-            ? parseLocalDate(slot.date)
-            : new Date(slot.date), // Ensure date object is local
-      }))
-      .filter((slot) => {
-        // Filter out past slots
-        const slotDate = new Date(slot.date);
-        const [h, m] = slot.startTime.split(":").map(Number);
-        slotDate.setHours(h, m, 0, 0);
-        return slotDate > nowEST;
-      });
+    const result: Array<{ date: Date; startTime: string; endTime: string }> = [];
+    for (const slot of initialAvailableSlots) {
+      const dateObj =
+        typeof slot.date === "string"
+          ? parseLocalDate(slot.date)
+          : new Date(slot.date);
+      const dateKey = format(dateObj, "yyyy-MM-dd");
+      if (dateKey < todayKey) continue;
+
+      if (dateKey === todayKey) {
+        const [sH, sM] = slot.startTime.split(":").map(Number);
+        const [eH, eM] = slot.endTime.split(":").map(Number);
+        const clampedStart = Math.max(sH * 60 + sM, nextBookableMinutes);
+        if (clampedStart >= eH * 60 + eM) continue;
+        result.push({
+          ...slot,
+          date: dateObj,
+          startTime: toHHMM(clampedStart),
+        });
+      } else {
+        result.push({ ...slot, date: dateObj });
+      }
+    }
+    return result;
   }, [initialAvailableSlots]);
 
   const noOpenTimes = availableSlots.length === 0;
@@ -158,6 +186,15 @@ export function JuniorPrivateGolfInstructionClient({
       return [];
     }
   }, [program?.pricingOptions]);
+
+  const stickyPriceLabel = useMemo(() => {
+    if (selectedPrice > 0) return `$${selectedPrice}`;
+    const prices = pricingOptions
+      .map((p: any) => Number(p.price))
+      .filter((n: number) => Number.isFinite(n) && n > 0);
+    if (prices.length > 0) return `From $${Math.min(...prices)}`;
+    return "Private Instruction";
+  }, [selectedPrice, pricingOptions]);
 
   // Determine Max Slots based on selected package
   const maxSlots = selectedSessionCount || 1;
@@ -212,29 +249,35 @@ export function JuniorPrivateGolfInstructionClient({
     );
   };
 
+  const hasCartOverlap = (
+    slotsToCheck: Array<{ date: Date; startTime: string; endTime: string }>,
+  ) => {
+    const toMins = (t: string) => {
+      const [h, m] = t.split(":").map(Number);
+      return h * 60 + m;
+    };
+    return slotsToCheck.some((slot) => {
+      const slotDateStr = format(slot.date, "yyyy-MM-dd");
+      const slotStart = toMins(slot.startTime);
+      const slotEnd = toMins(slot.endTime);
+      return cartSlots.some((c) => {
+        const cDateStr = format(c.date, "yyyy-MM-dd");
+        if (cDateStr !== slotDateStr) return false;
+        const cStart = toMins(c.startTime);
+        const cEnd = toMins(c.endTime);
+        return slotStart < cEnd && slotEnd > cStart;
+      });
+    });
+  };
+
   // Cart Actions
   const handleAddToCart = async () => {
     if (isAddingToCart || selectedSlots.length === 0 || !selectedDuration) return;
 
-    // Double check: ensure none of the selected slots are already in cart
-    const isConflict = selectedSlots.some((slot) =>
-      items.some((item) => {
-        if (item.programId !== program.id) return false;
-        try {
-          const meta = item.metadata ? JSON.parse(item.metadata) : {};
-          return (meta.slots || []).some(
-            (s: any) =>
-              new Date(s.date).getTime() === slot.date.getTime() &&
-              s.startTime === slot.startTime,
-          );
-        } catch {
-          return false;
-        }
-      }),
-    );
-
-    if (isConflict) {
-      alert("One or more selected slots are already in your cart.");
+    if (hasCartOverlap(selectedSlots)) {
+      alert(
+        "One or more selected times overlap with a private instruction slot already in your cart.",
+      );
       return;
     }
 
@@ -253,8 +296,7 @@ export function JuniorPrivateGolfInstructionClient({
         startTime: s.startTime,
         endTime: s.endTime,
       })),
-      // Legacy fields
-      date: selectedSlots[0].date,
+      date: format(selectedSlots[0].date, "yyyy-MM-dd"),
       startTime: selectedSlots[0].startTime,
       endTime: selectedSlots[0].endTime,
       count: selectedSlots.length,
@@ -273,31 +315,22 @@ export function JuniorPrivateGolfInstructionClient({
       setShowSuccess(true);
       setSelectedSlots([]); // Clear selection
       setTimeout(() => setShowSuccess(false), 3000);
+    } else {
+      alert(
+        result.error ||
+          "Could not add to cart — this time slot may no longer be available.",
+      );
+      router.refresh();
     }
   };
 
   const handleBuyNow = async () => {
     if (isAddingToCart || selectedSlots.length === 0 || !selectedDuration) return;
 
-    // Double check conflict
-    const isConflict = selectedSlots.some((slot) =>
-      items.some((item) => {
-        if (item.programId !== program.id) return false;
-        try {
-          const meta = item.metadata ? JSON.parse(item.metadata) : {};
-          return (meta.slots || []).some(
-            (s: any) =>
-              new Date(s.date).getTime() === slot.date.getTime() &&
-              s.startTime === slot.startTime,
-          );
-        } catch {
-          return false;
-        }
-      }),
-    );
-
-    if (isConflict) {
-      alert("One or more selected slots are already in your cart.");
+    if (hasCartOverlap(selectedSlots)) {
+      alert(
+        "One or more selected times overlap with a private instruction slot already in your cart.",
+      );
       return;
     }
 
@@ -311,13 +344,14 @@ export function JuniorPrivateGolfInstructionClient({
       packageId: selectedPackageId,
       duration: selectedDuration,
       totalHours,
+      isOnCourse: selectedIsOnCourse,
+      coachesCount: selectedCoachesCount,
       slots: selectedSlots.map((s) => ({
         date: format(s.date, "yyyy-MM-dd"),
         startTime: s.startTime,
         endTime: s.endTime,
       })),
-      // Legacy fields
-      date: selectedSlots[0].date,
+      date: format(selectedSlots[0].date, "yyyy-MM-dd"),
       startTime: selectedSlots[0].startTime,
       endTime: selectedSlots[0].endTime,
       count: selectedSlots.length,
@@ -337,7 +371,11 @@ export function JuniorPrivateGolfInstructionClient({
       router.push("/cart");
     } else {
       setIsBuyNowLoading(false);
-      // Optional: handle error
+      alert(
+        result.error ||
+          "Could not complete selection — this time slot may no longer be available.",
+      );
+      router.refresh();
     }
   };
 
@@ -453,10 +491,9 @@ export function JuniorPrivateGolfInstructionClient({
                 <SessionCalendar
                   embedded
                   hideSessionCount
+                  compactByDate
                   schedule={availableSlots.map((s) => ({
-                    date: s.date.toLocaleDateString("en-CA", {
-                      timeZone: "America/New_York",
-                    }),
+                    date: format(s.date, "yyyy-MM-dd"),
                     startTime: s.startTime,
                     endTime: s.endTime,
                   }))}
@@ -511,6 +548,7 @@ export function JuniorPrivateGolfInstructionClient({
                     </p>
                   </div>
 
+                  <div ref={bookingSectionRef} className="scroll-mt-20">
                   {/* Private Instruction Packages */}
                   <div className="mb-10">
                     <h3 className="text-base font-bold text-gray-800 mb-4 flex items-center gap-2">
@@ -730,37 +768,35 @@ export function JuniorPrivateGolfInstructionClient({
                           Checkout
                         </h3>
 
-                        <div data-program-reveal className="space-y-3">
-                          <DisabledActionTooltip reason={cartBlockReason}>
-                            <button
-                              disabled={Boolean(purchaseBlockReason) || isBuyNowLoading}
-                              onClick={handleBuyNow}
-                              className={`w-full py-3 font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center gap-2 ${
-                                purchaseBlockReason || isBuyNowLoading
-                                  ? "bg-gray-200 text-gray-400 cursor-not-allowed"
-                                  : "bg-orange-500 hover:bg-orange-600 hover:shadow-lg text-white cursor-pointer"
-                              } ${cartBlockReason ? "pointer-events-none" : ""}`}
-                            >
-                              <CreditCard className="w-5 h-5" />
-                              {`BUY NOW ${!purchaseBlockReason && selectedPrice > 0 ? `- $${selectedPrice}` : ""}`}
-                            </button>
-                          </DisabledActionTooltip>
+                        <div data-program-reveal className="space-y-2.5">
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <DisabledActionTooltip reason={cartBlockReason}>
+                              <button
+                                disabled={Boolean(cartBlockReason) || isBuyNowLoading || isAddingToCart}
+                                onClick={handleAddToCart}
+                                aria-busy={isAddingToCart}
+                                className={`${getAddToCartButtonClass(
+                                  Boolean(cartBlockReason) ||
+                                    isBuyNowLoading ||
+                                    isAddingToCart,
+                                )} ${cartBlockReason ? "pointer-events-none" : ""}`}
+                              >
+                                Add to Cart
+                              </button>
+                            </DisabledActionTooltip>
 
-                          <DisabledActionTooltip reason={cartBlockReason}>
-                            <button
-                              disabled={Boolean(cartBlockReason) || isBuyNowLoading || isAddingToCart}
-                              onClick={handleAddToCart}
-                              aria-busy={isAddingToCart}
-                              className={`w-full py-3 font-bold text-sm border-2 rounded-xl transition-colors flex items-center justify-center gap-2 ${
-                                cartBlockReason || isBuyNowLoading || isAddingToCart
-                                  ? "bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed"
-                                  : "bg-green-50 text-green-700 border-green-600 hover:bg-green-200 hover:border-green-700 cursor-pointer"
-                              } ${cartBlockReason ? "pointer-events-none" : ""}`}
-                            >
-                              <ShoppingCart className="w-5 h-5" />
-                              ADD TO CART
-                            </button>
-                          </DisabledActionTooltip>
+                            <DisabledActionTooltip reason={cartBlockReason}>
+                              <button
+                                disabled={Boolean(purchaseBlockReason) || isBuyNowLoading}
+                                onClick={handleBuyNow}
+                                className={`${getBuyNowButtonClass(
+                                  Boolean(purchaseBlockReason) || isBuyNowLoading,
+                                )} ${cartBlockReason ? "pointer-events-none" : ""}`}
+                              >
+                                Buy Now
+                              </button>
+                            </DisabledActionTooltip>
+                          </div>
 
                           {showSuccess && (
                             <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
@@ -796,6 +832,7 @@ export function JuniorPrivateGolfInstructionClient({
                       </a>
                     </div>
                   </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -810,6 +847,14 @@ export function JuniorPrivateGolfInstructionClient({
           </div>
         </div>
       </div>
+
+      <MobileProgramStickyBar
+        targetRef={bookingSectionRef}
+        priceLabel={stickyPriceLabel}
+        sublabel={selectedDuration || "Junior Private Lessons"}
+        ctaLabel="Select Package & Times"
+        enabled={isProgramActive && !noOpenTimes && pricingOptions.length > 0}
+      />
     </>
   );
 }

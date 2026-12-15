@@ -6,6 +6,8 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
+  useRef,
 } from "react";
 import {
   getCart,
@@ -81,7 +83,10 @@ interface CartContextType {
     quantity?: number;
   }) => Promise<{ success: boolean; message?: string; error?: string }>;
   removeItem: (itemId: string) => Promise<void>;
-  updateQuantity: (itemId: string, quantity: number) => Promise<void>;
+  updateQuantity: (
+    itemId: string,
+    quantity: number,
+  ) => Promise<{ success: boolean; error?: string }>;
   clearCart: () => Promise<void>;
   refreshCart: () => Promise<void>;
   appliedDiscount: AppliedDiscount | null;
@@ -92,16 +97,32 @@ const CartContext = createContext<CartContextType | undefined>(undefined);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
-  const [itemCount, setItemCount] = useState(0);
-  const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isAddingToCart, setIsAddingToCart] = useState(false);
   const [cartAnimationTrigger, setCartAnimationTrigger] = useState(0);
   const [appliedDiscount, setAppliedDiscount] = useState<AppliedDiscount | null>(null);
 
+  // Monotonic mutation version + per-item write serialization prevent stale
+  // refreshCart() responses from flashing older quantities back onto the UI.
+  const cartVersionRef = useRef(0);
+  const itemQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const latestQtyByItemRef = useRef<Map<string, number>>(new Map());
+
+  const itemCount = useMemo(
+    () => items.reduce((sum, i) => sum + i.quantity, 0),
+    [items],
+  );
+  const total = useMemo(
+    () => items.reduce((sum, i) => sum + cartItemLineTotal(i), 0),
+    [items],
+  );
+
   const refreshCart = useCallback(async () => {
+    const startVersion = cartVersionRef.current;
     try {
       const result = await getCart();
+      // Discard stale response if a newer optimistic mutation happened mid-flight
+      if (cartVersionRef.current !== startVersion) return;
       if (result.success) {
         // Sort items by createdAt to ensure consistent order (first added = first displayed)
         const sortedItems = (result.items as CartItem[]).sort((a, b) => {
@@ -110,8 +131,6 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           );
         });
         setItems(sortedItems);
-        setItemCount(result.itemCount);
-        setTotal(result.total);
       }
     } catch (error) {
       console.error("Error refreshing cart:", error);
@@ -136,6 +155,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     try {
       const result = await addToCart(data);
       if (result.success) {
+        cartVersionRef.current += 1;
         await refreshCart();
         // Trigger animation when item is successfully added
         setCartAnimationTrigger((prev) => prev + 1);
@@ -151,84 +171,101 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   };
 
   const removeItem = async (itemId: string) => {
-    // Optimistic update: remove item from local state immediately
-    setItems((prevItems) => {
-      const newItems = prevItems.filter((item) => item.id !== itemId);
-      // Recalculate totals
-      const newItemCount = newItems.reduce((sum, i) => sum + i.quantity, 0);
-      const newTotal = newItems.reduce(
-        (sum, i) => sum + cartItemLineTotal(i),
-        0,
-      );
-      setItemCount(newItemCount);
-      setTotal(newTotal);
-      return newItems;
-    });
+    const myVersion = ++cartVersionRef.current;
+    latestQtyByItemRef.current.delete(itemId);
 
-    // Sync with database and reconcile if the server rejects or fails
+    // Optimistic update: remove item from local state immediately
+    setItems((prevItems) => prevItems.filter((item) => item.id !== itemId));
+
+    // Sync with database and refresh once settled so sibling items get fresh maxQuantity
     try {
-      const result = await removeFromCart(itemId);
-      if (!result.success) {
+      await removeFromCart(itemId);
+      if (cartVersionRef.current === myVersion) {
         await refreshCart();
       }
     } catch (error) {
       console.error("Error removing item:", error);
-      await refreshCart();
+      if (cartVersionRef.current === myVersion) {
+        await refreshCart();
+      }
     }
   };
 
-  const updateQuantity = async (itemId: string, quantity: number) => {
+  const updateQuantity = async (
+    itemId: string,
+    quantity: number,
+  ): Promise<{ success: boolean; error?: string }> => {
     if (quantity <= 0) {
       await removeItem(itemId);
-      return;
+      return { success: true };
     }
+
+    const myVersion = ++cartVersionRef.current;
+    latestQtyByItemRef.current.set(itemId, quantity);
 
     const existing = items.find((item) => item.id === itemId);
     const isOnCourse = Boolean(
       parseCartMetadata(existing?.metadata).isOnCourse,
     );
 
-    if (isOnCourse) {
-      await updateCartItem(itemId, quantity);
-      await refreshCart();
-      return;
+    // Apply optimistic quantity update immediately for non-on-course items
+    if (!isOnCourse) {
+      setItems((prevItems) =>
+        prevItems.map((item) =>
+          item.id === itemId ? { ...item, quantity } : item,
+        ),
+      );
     }
 
-    setItems((prevItems) => {
-      const newItems = prevItems.map((item) =>
-        item.id === itemId ? { ...item, quantity } : item,
-      );
-      const newItemCount = newItems.reduce((sum, i) => sum + i.quantity, 0);
-      const newTotal = newItems.reduce(
-        (sum, i) => sum + cartItemLineTotal(i),
-        0,
-      );
-      setItemCount(newItemCount);
-      setTotal(newTotal);
-      return newItems;
-    });
+    // Serialize server writes per item so rapid clicks never commit out of order
+    const prevTask = itemQueueRef.current.get(itemId) ?? Promise.resolve();
+    const currentTask = prevTask
+      .catch(() => undefined)
+      .then(async (): Promise<{ success: boolean; error?: string }> => {
+        // Coalesce rapid clicks: if an even newer quantity was already requested for this item, skip intermediate write
+        if (latestQtyByItemRef.current.get(itemId) !== quantity) {
+          return { success: true };
+        }
 
-    try {
-      const result = await updateCartItem(itemId, quantity);
-      if (!result.success) {
-        console.warn("Cart quantity update rejected:", result.error);
-        await refreshCart();
-      }
-    } catch (error) {
-      console.error("Error updating quantity:", error);
-      await refreshCart();
-    }
+        try {
+          const result = await updateCartItem(itemId, quantity);
+          if (!result.success) {
+            console.warn("Cart quantity update rejected:", result.error);
+            if (cartVersionRef.current === myVersion) {
+              await refreshCart();
+            }
+            return { success: false, error: result.error };
+          }
+          // Refresh only if no newer click arrived while saving (avoids flickering back to intermediate counts)
+          if (cartVersionRef.current === myVersion) {
+            await refreshCart();
+          }
+          return { success: true };
+        } catch (error) {
+          console.error("Error updating quantity:", error);
+          if (cartVersionRef.current === myVersion) {
+            await refreshCart();
+          }
+          return { success: false, error: "Failed to update quantity." };
+        }
+      });
+
+    itemQueueRef.current.set(itemId, currentTask);
+    return currentTask;
   };
 
   const clearCartItems = useCallback(async () => {
+    const myVersion = ++cartVersionRef.current;
+    latestQtyByItemRef.current.clear();
+
     // Clear local state immediately so the badge never lingers after checkout.
     setItems([]);
-    setItemCount(0);
-    setTotal(0);
     setAppliedDiscount(null);
     try {
       await emptyCart();
-      await refreshCart();
+      if (cartVersionRef.current === myVersion) {
+        await refreshCart();
+      }
     } catch (error) {
       console.error("Error clearing cart:", error);
     }

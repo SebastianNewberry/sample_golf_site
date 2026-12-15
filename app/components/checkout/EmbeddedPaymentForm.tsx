@@ -51,6 +51,8 @@ export function EmbeddedPaymentForm({
   const { items } = useCart();
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [itemErrors, setItemErrors] = useState<string[]>([]);
+  const [isAvailabilityError, setIsAvailabilityError] = useState(false);
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPaymentComplete, setIsPaymentComplete] = useState(false);
@@ -75,6 +77,8 @@ export function EmbeddedPaymentForm({
 
     setIsProcessing(true);
     setErrorMessage(null);
+    setItemErrors([]);
+    setIsAvailabilityError(false);
     setShowErrorModal(false);
 
     // 1. Submit elements (validation)
@@ -87,13 +91,20 @@ export function EmbeddedPaymentForm({
     }
 
     // 2. Final Availability Check (Optimistic Concurrency)
-    // We check one last time before charging the card
+    // Re-validate against live server DB cart right before charging the card
     try {
       const validation = await validateCartAvailability(items);
       if (!validation.valid) {
+        const detailedErrors =
+          validation.itemErrors?.map((itemErr) => itemErr.message) ??
+          (validation.errors ? Object.values(validation.errors) : []);
+        setItemErrors(detailedErrors);
+        setIsAvailabilityError(true);
         setErrorMessage(
-          validation.error ||
-            "One of the items in your cart is no longer available.",
+          detailedErrors.length === 1
+            ? detailedErrors[0]
+            : validation.error ||
+                "One or more items in your cart are no longer available.",
         );
         setShowErrorModal(true);
         setIsProcessing(false);
@@ -101,7 +112,9 @@ export function EmbeddedPaymentForm({
       }
     } catch (err) {
       console.error("Validation error during payment", err);
-      setErrorMessage("Failed to validate based on current availability.");
+      setErrorMessage(
+        "Could not verify current availability. Please try again or review your cart.",
+      );
       setShowErrorModal(true);
       setIsProcessing(false);
       return;
@@ -226,30 +239,52 @@ export function EmbeddedPaymentForm({
               </div>
               <div className="min-w-0 flex-1 space-y-2 text-left">
                 <DialogTitle className="text-xl font-bold tracking-tight text-gray-900">
-                  Payment Failed
+                  {isAvailabilityError
+                    ? "Item No Longer Available"
+                    : "Payment Failed"}
                 </DialogTitle>
                 <DialogDescription className="text-sm leading-relaxed text-gray-600">
-                  {errorMessage}
+                  {isAvailabilityError && itemErrors.length > 1
+                    ? "One or more items in your cart were just booked or are no longer available:"
+                    : errorMessage}
                 </DialogDescription>
+                {isAvailabilityError && itemErrors.length > 1 && (
+                  <ul className="list-disc pl-5 pt-1 space-y-1 text-sm text-red-700">
+                    {itemErrors.map((err, idx) => (
+                      <li key={idx}>{err}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           </div>
           <div className="flex flex-col gap-3 border-t border-gray-100/80 bg-gray-50/60 p-6">
-            <Button
-              type="button"
-              variant="default"
-              size="lg"
-              className="w-full shadow-md"
-              onClick={() => setShowErrorModal(false)}
-            >
-              Try Again
-            </Button>
-            <Link
-              href="/cart"
-              className="inline-flex h-14 w-full items-center justify-center rounded-md border-2 border-gray-200 bg-white text-base font-semibold text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900"
-            >
-              Return to Cart
-            </Link>
+            {isAvailabilityError ? (
+              <Link
+                href="/cart?validate=true"
+                className="inline-flex h-12 w-full items-center justify-center rounded-md bg-orange-500 text-base font-semibold text-white shadow-md transition-colors hover:bg-orange-600"
+              >
+                Return to Cart to Update Order
+              </Link>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="lg"
+                  className="w-full shadow-md"
+                  onClick={() => setShowErrorModal(false)}
+                >
+                  Try Again
+                </Button>
+                <Link
+                  href="/cart"
+                  className="inline-flex h-14 w-full items-center justify-center rounded-md border-2 border-gray-200 bg-white text-base font-semibold text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900"
+                >
+                  Return to Cart
+                </Link>
+              </>
+            )}
           </div>
         </DialogContent>
       </Dialog>

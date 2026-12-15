@@ -30,18 +30,12 @@ const WINTER_LOCATION: AcademyLocationInfo = {
 };
 
 /**
- * Returns the academy location for the given date (defaults to today in America/New_York):
- * - Summer (Apr–Oct): Sanctuary Lake Golf Course (Troy)
- * - Winter (Nov–Mar): Evolution SportsPlex (Auburn Hills)
+ * Returns the academy location for the cart / checkout display.
+ * Currently configured to always use the Summer location (Sanctuary Lake Golf Course, Troy).
  */
 export function getCurrentAcademyLocation(
-  date: Date = new Date(),
+  _date: Date = new Date(),
 ): AcademyLocationInfo {
-  const month = Number(
-    new Intl.DateTimeFormat("en-US", {
-      month: "numeric",
-      timeZone: "America/New_York",
-    }).format(date),
-  );
-  return month >= 4 && month <= 10 ? SUMMER_LOCATION : WINTER_LOCATION;
+  void WINTER_LOCATION;
+  return SUMMER_LOCATION;
 }

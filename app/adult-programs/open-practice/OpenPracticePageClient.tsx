@@ -56,7 +56,7 @@ export function OpenPracticePageClient({
             sessions={sessions.map((s) => {
               const schedule = s.schedule ? parseSchedule(s.schedule) : null;
               const startDate =
-                schedule && schedule.length > 0 ? schedule[0].date : undefined;
+                schedule && schedule.length > 0 ? schedule[0].date : s.startDate;
               return {
                 id: s.id,
                 name: s.name,

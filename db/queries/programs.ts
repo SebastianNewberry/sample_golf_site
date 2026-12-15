@@ -36,7 +36,12 @@ export async function getProgramsWithSessions(type: "adult" | "junior") {
       const sessions = await db
         .select()
         .from(programSession)
-        .where(eq(programSession.programId, p.id));
+        .where(
+          and(
+            eq(programSession.programId, p.id),
+            eq(programSession.isActive, true),
+          ),
+        );
 
       return {
         ...p,
@@ -92,12 +97,17 @@ export async function getProgramWithSessions(programId: string) {
   };
 }
 
-// Get sessions for a program
+// Get active sessions for a program
 export async function getProgramSessions(programId: string) {
   return await db
     .select()
     .from(programSession)
-    .where(eq(programSession.programId, programId));
+    .where(
+      and(
+        eq(programSession.programId, programId),
+        eq(programSession.isActive, true),
+      ),
+    );
 }
 
 // Get sessions with enrollment counts for display (Booked/Available)
@@ -108,7 +118,12 @@ export async function getProgramSessionsWithEnrollment(
   const sessions = await db
     .select()
     .from(programSession)
-    .where(eq(programSession.programId, programId));
+    .where(
+      and(
+        eq(programSession.programId, programId),
+        eq(programSession.isActive, true),
+      ),
+    );
 
   const sessionsWithEnrollment = await Promise.all(
     sessions.map(async (session) => {
@@ -292,7 +307,7 @@ export async function getProgramPageData(
 export async function getProgramPageCatalog(): Promise<ProgramCatalogRecord[]> {
   const [programs, sessions, adultEnrollment, juniorEnrollment] = await Promise.all([
     db.select().from(program),
-    db.select().from(programSession),
+    db.select().from(programSession).where(eq(programSession.isActive, true)),
     db
       .select({
         sessionId: adultRegistration.programSessionId,
@@ -509,7 +524,14 @@ export async function checkProgramSessionCapacity(
     return { available: false, remaining: 0, error: "Session not found" };
   }
 
-  const now = new Date();
+  if (!session.isActive || !session.program.isActive) {
+    return {
+      available: false,
+      remaining: 0,
+      error: "This session is no longer available",
+    };
+  }
+
   let currentCount = 0;
 
   if (session.program.type === "adult") {
@@ -536,11 +558,13 @@ export async function checkProgramSessionCapacity(
     currentCount = result.count;
   }
 
+  const remaining = Math.max(0, session.capacity - currentCount);
+
   return {
-    available: currentCount < session.capacity,
-    remaining: session.capacity - currentCount,
+    available: remaining > 0,
+    remaining,
     breakdown: {
-      confirmed: 0, // We can refine this later if needed, but total count is enough for IsFull check
+      confirmed: currentCount,
       pending: 0,
     },
   };

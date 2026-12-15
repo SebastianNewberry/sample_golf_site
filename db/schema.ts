@@ -645,7 +645,8 @@ export const checkoutSession = pgTable(
     }),
     customerEmail: text("customer_email"),
     customerName: text("customer_name"),
-    status: text("status").notNull().default("pending"), // 'pending', 'completed', 'expired'
+    status: text("status").notNull().default("pending"), // 'pending', 'processing', 'completed', 'refunded_conflict', 'failed', 'expired'
+    failureReason: text("failure_reason"),
     completedAt: timestamp("completed_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },

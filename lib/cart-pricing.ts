@@ -25,6 +25,7 @@ export interface CartItemForPricing {
   cartId: string;
   programId: string;
   programSessionId?: string | null;
+  registrationType?: string;
   quantity: number;
   priceAtAdd: string;
   metadata?: string | null;
@@ -217,6 +218,11 @@ export async function reconcileCartPricing(
 
     if (!programData) {
       errors[item.id] = "Program no longer exists.";
+      continue;
+    }
+
+    if (!programData.isActive) {
+      errors[item.id] = `${programData.name} is no longer available. Please remove it from your cart.`;
       continue;
     }
 

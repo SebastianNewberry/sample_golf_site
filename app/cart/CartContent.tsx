@@ -14,11 +14,11 @@ import {
   Plus,
   ShoppingCart,
   ArrowRight,
-  Loader2,
   Calendar,
   Clock,
   Users,
   ChevronUp,
+  ChevronDown,
   MapPin,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -26,6 +26,93 @@ import {
   getCurrentAcademyLocation,
   type AcademyLocationInfo,
 } from "@/lib/academy-location";
+
+function EmbeddedLocationMap({
+  title,
+  src,
+  heightClass = "h-40",
+}: {
+  title: string;
+  src: string;
+  heightClass?: string;
+}) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const [size, setSize] = React.useState<{ width: number; height: number } | null>(
+    null,
+  );
+  const lastCommittedSizeRef = React.useRef<{
+    width: number;
+    height: number;
+  } | null>(null);
+  const [reloadKey, setReloadKey] = React.useState(0);
+
+  React.useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      setSize({ width: 320, height: 160 });
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const commit = (w: number, h: number) => {
+      if (w < 40 || h < 40) return;
+      const prev = lastCommittedSizeRef.current;
+      if (!prev) {
+        lastCommittedSizeRef.current = { width: w, height: h };
+        setSize({ width: w, height: h });
+        return;
+      }
+      // If viewport/container resized noticeably (e.g. opening/closing DevTools or
+      // crossing the mobile/desktop breakpoint), remount the Google Maps embed so
+      // it re-measures its canvas instead of shrinking into the top-left corner.
+      if (Math.abs(w - prev.width) >= 24 || Math.abs(h - prev.height) >= 24) {
+        lastCommittedSizeRef.current = { width: w, height: h };
+        setSize({ width: w, height: h });
+        setReloadKey((k) => k + 1);
+      }
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = Math.round(entry.contentRect.width);
+      const h = Math.round(entry.contentRect.height);
+      if (timer) clearTimeout(timer);
+      if (w < 40 || h < 40) return;
+      // Wait briefly so animations (e.g. mobile expand) or DevTools drag finish
+      // before Google Maps measures the iframe dimensions.
+      timer = setTimeout(() => commit(w, h), 220);
+    });
+
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative ${heightClass} w-full overflow-hidden bg-gray-100`}
+    >
+      {size && (
+        <iframe
+          key={`${src}-${reloadKey}`}
+          title={title}
+          src={src}
+          width="100%"
+          height="100%"
+          style={{ border: 0 }}
+          allowFullScreen
+          referrerPolicy="no-referrer-when-downgrade"
+          className="absolute inset-0 block h-full w-full border-0"
+        />
+      )}
+    </div>
+  );
+}
 
 function CartLocationCard({ location }: { location: AcademyLocationInfo }) {
   return (
@@ -39,19 +126,11 @@ function CartLocationCard({ location }: { location: AcademyLocationInfo }) {
           {location.season}
         </span>
       </div>
-      <div className="h-36 sm:h-40 w-full bg-gray-100">
-        <iframe
-          title={`${location.name} map`}
-          src={location.embedMapUrl}
-          width="100%"
-          height="100%"
-          style={{ border: 0 }}
-          allowFullScreen
-          loading="lazy"
-          referrerPolicy="no-referrer-when-downgrade"
-          className="h-full w-full"
-        />
-      </div>
+      <EmbeddedLocationMap
+        title={`${location.name} map`}
+        src={location.embedMapUrl}
+        heightClass="h-36 sm:h-40"
+      />
       <div className="px-3.5 py-2.5">
         <p className="text-sm font-semibold text-gray-800 leading-snug">
           {location.name}
@@ -71,7 +150,11 @@ function CartLocationCard({ location }: { location: AcademyLocationInfo }) {
 import { validateCartAvailability } from "@/app/actions/validation";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle } from "lucide-react";
-import { parseSchedule, formatTime12h } from "@/lib/session-schedule";
+import {
+  parseSchedule,
+  formatTime12h,
+  parseLocalDate,
+} from "@/lib/session-schedule";
 import {
   Tooltip,
   TooltipContent,
@@ -140,13 +223,19 @@ export default function CartContent() {
   >([]);
   const [isValidating, setIsValidating] = React.useState(false);
   const [mobileSummaryOpen, setMobileSummaryOpen] = React.useState(false);
+  const [mobileMapOpen, setMobileMapOpen] = React.useState(false);
   const currentLocation = React.useMemo(() => getCurrentAcademyLocation(), []);
 
+  const itemsRef = React.useRef(items);
+  itemsRef.current = items;
+
   const validateCart = React.useCallback(async () => {
+    const currentItems = itemsRef.current;
+    if (currentItems.length === 0) return true;
     setIsValidating(true);
     setValidationErrors({});
     try {
-      const result = await validateCartAvailability(items);
+      const result = await validateCartAvailability(currentItems);
       if (result.priceUpdates?.length) {
         setPriceUpdates(result.priceUpdates);
         await refreshCart();
@@ -154,11 +243,6 @@ export default function CartContent() {
       if (!result.valid && result.errors) {
         setValidationErrors(result.errors);
         window.scrollTo({ top: 0, behavior: "smooth" });
-      } else if (result.valid && searchParams.get("validate") === "true") {
-        // If valid and we were asked to validate (likely from checkout redirect),
-        // but now it's valid? Maybe race condition resolved or logic error.
-        // We can stay here or push back to checkout?
-        // Safest to stay here and let user click proceed again.
       }
       return result.valid;
     } catch (error) {
@@ -167,20 +251,15 @@ export default function CartContent() {
     } finally {
       setIsValidating(false);
     }
-  }, [items, searchParams, refreshCart]);
+  }, [refreshCart]);
+
+  const shouldValidateParam = searchParams.get("validate") === "true";
 
   useEffect(() => {
-    // Always validate on mount if there are items
     if (items.length > 0) {
       validateCart();
     }
-  }, [items.length, validateCart]);
-
-  useEffect(() => {
-    if (searchParams.get("validate") === "true" && items.length > 0) {
-      validateCart();
-    }
-  }, [searchParams, items.length, validateCart]);
+  }, [items.length, shouldValidateParam, validateCart]);
 
   const handleProceedToCheckout = async () => {
     if (await validateCart()) {
@@ -200,11 +279,8 @@ export default function CartContent() {
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
     );
 
-    // Helper to parse date string (YYYY-MM-DD) to Date object
-    const parseDate = (dateString: string): Date => {
-      const [year, month, day] = dateString.split("-").map(Number);
-      return new Date(year, month - 1, day);
-    };
+    // Helper to parse date string (YYYY-MM-DD) safely anchored at noon UTC
+    const parseDate = (dateString: string): Date => parseLocalDate(dateString);
 
     // Group sessions by day of week and time range
     const groups: Record<string, { day: string; time: string; dates: Date[] }> = {};
@@ -263,9 +339,8 @@ export default function CartContent() {
       // Parse and group dates from metadata slots
       const groups: Record<string, { day: string; time: string; dates: Date[] }> = {};
 
-      metadata.slots.forEach((slot: any) => {
-        const [year, month, day] = slot.date.split("-").map(Number);
-        const date = new Date(year, month - 1, day);
+      metadata.slots.forEach((slot: { date: string; startTime: string; endTime: string }) => {
+        const date = parseLocalDate(slot.date);
 
         const weekday = date.toLocaleDateString("en-US", {
           weekday: "long",
@@ -317,25 +392,22 @@ export default function CartContent() {
   };
 
   if (isLoading) {
-    return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-gray-600" />
-      </div>
-    );
+    return <div className="min-h-[calc(100svh-5.5rem)] bg-gray-100" />;
   }
 
   if (items.length === 0) {
     return (
       <div className="min-h-[calc(100svh-5.5rem)] bg-gray-100 flex items-center">
         <div className="container mx-auto px-4 py-16">
-          <div className="max-w-md mx-auto text-center">
-            <div className="w-16 h-16 mx-auto bg-gradient-to-br from-green-600 to-green-800 rounded-2xl flex items-center justify-center mb-5 shadow-sm">
-              <ShoppingCart className="w-8 h-8 text-white" />
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-gray-800 mb-2">
+          <div className="max-w-lg mx-auto text-center">
+            <ShoppingCart
+              className="w-14 h-14 sm:w-16 sm:h-16 mx-auto text-gray-900 mb-5"
+              strokeWidth={1.6}
+            />
+            <h1 className="text-3xl sm:text-4xl font-bold text-gray-800 mb-3">
               Your Cart is Empty
             </h1>
-            <p className="text-sm sm:text-base text-gray-600 mb-7">
+            <p className="text-base sm:text-lg text-gray-600 mb-8">
               Looks like you haven&apos;t added any programs yet. Browse our
               programs to get started.
             </p>
@@ -344,7 +416,7 @@ export default function CartContent() {
                 <Link href={adultBrowseHref}>
                   <Button
                     size="sm"
-                    className="h-10 bg-orange-500 enabled:hover:bg-orange-600 text-white px-5 text-sm font-semibold cursor-pointer"
+                    className="h-10 rounded-lg bg-orange-500 enabled:hover:bg-orange-600 text-white px-5 text-sm font-semibold shadow-sm cursor-pointer"
                   >
                     Browse Adult Programs
                   </Button>
@@ -355,7 +427,7 @@ export default function CartContent() {
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-10 px-5 text-sm font-semibold cursor-pointer border-gray-300 bg-white text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
+                    className="h-10 rounded-lg px-5 text-sm font-semibold cursor-pointer border border-gray-300 bg-white text-gray-700 shadow-sm enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
                   >
                     Browse Junior Programs
                   </Button>
@@ -448,15 +520,11 @@ export default function CartContent() {
                     let isSoldOut = false;
                     let hasInsufficientQuantity = false;
 
-                    if (isSeries) {
-                      if (
-                        typeof item.availability?.maxQuantity === "number"
-                      ) {
-                        maxQuantity = item.availability.maxQuantity;
-                        isSoldOut = maxQuantity === 0;
-                        hasInsufficientQuantity = item.quantity > maxQuantity;
-                      }
-                    } else if (item.session) {
+                    if (typeof item.availability?.maxQuantity === "number") {
+                      maxQuantity = item.availability.maxQuantity;
+                      isSoldOut = maxQuantity === 0;
+                      hasInsufficientQuantity = item.quantity > maxQuantity;
+                    } else if (item.session && !isSeries) {
                       const enrolled = item.session.enrolledCount ?? 0;
                       maxQuantity = Math.max(
                         0,
@@ -486,7 +554,13 @@ export default function CartContent() {
                         <div
                           className={`p-4 sm:p-6 transition-colors ${
                             hasError
-                              ? "bg-red-50/50 ring-2 ring-red-500 ring-inset"
+                              ? `bg-red-50/50 ring-2 ring-red-500 ring-inset ${
+                                  index === 0 ? "rounded-t-xl" : ""
+                                } ${
+                                  index === items.length - 1
+                                    ? "rounded-b-xl"
+                                    : ""
+                                }`
                               : ""
                           }`}
                         >
@@ -660,22 +734,24 @@ export default function CartContent() {
                                     </span>
                                   </div>
                                   {(() => {
-                                    let isDisabled = false;
-                                    if (isSeries) {
-                                      if (
-                                        typeof item.availability?.maxQuantity ===
-                                        "number"
-                                      ) {
-                                        isDisabled =
-                                          item.quantity >=
+                                    const isFixedPrivatePackage =
+                                      isPrivate && !playerLimits.isOnCourse;
+                                    let isDisabled = isFixedPrivatePackage;
+                                    if (
+                                      typeof item.availability?.maxQuantity ===
+                                      "number"
+                                    ) {
+                                      isDisabled =
+                                        isDisabled ||
+                                        item.quantity >=
                                           item.availability.maxQuantity;
-                                      }
-                                    } else if (item.session) {
+                                    } else if (item.session && !isSeries) {
                                       const enrolled =
                                         item.session.enrolledCount ?? 0;
                                       const maxAvailable =
                                         item.session.capacity - enrolled;
                                       isDisabled =
+                                        isDisabled ||
                                         item.quantity >= maxAvailable;
                                     }
                                     if (
@@ -703,7 +779,11 @@ export default function CartContent() {
                                             </span>
                                           </TooltipTrigger>
                                           <TooltipContent side="bottom">
-                                            <p>Session capacity reached</p>
+                                            <p>
+                                              {isFixedPrivatePackage
+                                                ? "Player count is fixed for this package"
+                                                : "Maximum capacity reached"}
+                                            </p>
                                           </TooltipContent>
                                         </Tooltip>
                                       );
@@ -711,17 +791,22 @@ export default function CartContent() {
 
                                     return (
                                       <button
-                                        onClick={() => {
-                                          if (isSeries) {
-                                            if (
-                                              typeof item.availability
-                                                ?.maxQuantity === "number" &&
-                                              item.quantity + 1 >
-                                                item.availability.maxQuantity
-                                            ) {
-                                              return;
-                                            }
-                                          } else if (item.session) {
+                                        onClick={async () => {
+                                          if (isFixedPrivatePackage) return;
+                                          if (
+                                            typeof item.availability
+                                              ?.maxQuantity === "number" &&
+                                            item.quantity + 1 >
+                                              item.availability.maxQuantity
+                                          ) {
+                                            return;
+                                          }
+                                          if (
+                                            !isSeries &&
+                                            item.session &&
+                                            typeof item.availability
+                                              ?.maxQuantity !== "number"
+                                          ) {
                                             const enrolled =
                                               item.session.enrolledCount ?? 0;
                                             const maxAvailable =
@@ -737,10 +822,16 @@ export default function CartContent() {
                                             item.quantity + 1 > playerLimits.max
                                           )
                                             return;
-                                          updateQuantity(
+                                          const res = await updateQuantity(
                                             item.id,
                                             item.quantity + 1,
                                           );
+                                          if (!res.success && res.error) {
+                                            setValidationErrors((prev) => ({
+                                              ...prev,
+                                              [item.id]: res.error!,
+                                            }));
+                                          }
                                         }}
                                         className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-300 enabled:hover:bg-gray-100 cursor-pointer"
                                         aria-label="Increase quantity"
@@ -784,8 +875,8 @@ export default function CartContent() {
                                   Item Unavailable
                                 </p>
                                 <p className="text-xs sm:text-sm mt-0.5">
-                                  {item.availability?.error ||
-                                    validationErrors[item.id] ||
+                                  {validationErrors[item.id] ||
+                                    item.availability?.error ||
                                     (isSoldOut
                                       ? "This item is sold out or unavailable."
                                       : `Only ${maxQuantity} spot${maxQuantity === 1 ? "" : "s"} available.`)}
@@ -797,12 +888,66 @@ export default function CartContent() {
                       </React.Fragment>
                     );
                   })}
-                </Card>
+                  {/* Mobile: slim attached program location strip with expandable map */}
+                  <div className="lg:hidden border-t border-gray-100 bg-gray-50/70">
+                    <button
+                      type="button"
+                      onClick={() => setMobileMapOpen((prev) => !prev)}
+                      aria-expanded={mobileMapOpen}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition-colors active:bg-gray-100 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <MapPin className="h-3.5 w-3.5 text-green-700 shrink-0" />
+                        <p className="text-xs text-gray-600 truncate">
+                          <span className="font-semibold text-gray-800">
+                            {currentLocation.name}
+                          </span>
+                          <span className="text-gray-400 mx-1">·</span>
+                          <span>{currentLocation.cityStateZip.split(",")[0]}</span>
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-green-700 shrink-0">
+                        Map
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                            mobileMapOpen ? "rotate-180" : ""
+                          }`}
+                        />
+                      </span>
+                    </button>
 
-                {/* Mobile: current season academy location underneath cart */}
-                <div className="mt-4 lg:hidden">
-                  <CartLocationCard location={currentLocation} />
-                </div>
+                    <AnimatePresence initial={false}>
+                      {mobileMapOpen && (
+                        <motion.div
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: "auto", opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.2, ease: "easeOut" }}
+                          className="overflow-hidden border-t border-gray-100 bg-white"
+                        >
+                          <EmbeddedLocationMap
+                            title={`${currentLocation.name} map`}
+                            src={currentLocation.embedMapUrl}
+                            heightClass="h-40"
+                          />
+                          <div className="px-3.5 py-2 flex items-center justify-between gap-2 bg-gray-50/60">
+                            <a
+                              href={currentLocation.mapsHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-xs text-gray-600 underline underline-offset-2 hover:text-green-700 transition-colors truncate"
+                            >
+                              {currentLocation.address}, {currentLocation.cityStateZip}
+                            </a>
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-orange-600 shrink-0">
+                              {currentLocation.season}
+                            </span>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </Card>
               </div>
 
               {/* Order summary — desktop sidebar */}
@@ -858,12 +1003,13 @@ export default function CartContent() {
                   </div>
 
                   <Button
+                    size="sm"
                     onClick={handleProceedToCheckout}
                     disabled={isValidating}
-                    className="w-full bg-orange-500 enabled:hover:bg-orange-600 text-white py-4 text-lg font-semibold cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed"
+                    className="w-full h-11 rounded-lg bg-orange-500 enabled:hover:bg-orange-600 text-white px-5 text-sm font-semibold shadow-sm enabled:hover:shadow cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:shadow-none disabled:cursor-not-allowed"
                   >
                     Proceed to Checkout
-                    <ArrowRight className="ml-2 w-5 h-5" />
+                    <ArrowRight className="ml-1.5 w-4 h-4" />
                   </Button>
 
                     <p className="text-sm text-gray-500 text-center mt-6">
@@ -962,12 +1108,13 @@ export default function CartContent() {
                 </div>
               </button>
               <Button
+                size="sm"
                 onClick={handleProceedToCheckout}
                 disabled={isValidating}
-                className="h-11 flex-1 bg-orange-500 enabled:hover:bg-orange-600 text-white py-2.5 px-4 text-base font-semibold cursor-pointer shadow-md enabled:hover:shadow-lg transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:shadow-none disabled:cursor-not-allowed"
+                className="h-10 flex-1 rounded-lg bg-orange-500 enabled:hover:bg-orange-600 text-white px-4 text-sm font-semibold cursor-pointer shadow-sm enabled:hover:shadow transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:shadow-none disabled:cursor-not-allowed"
               >
                 Checkout
-                <ArrowRight className="ml-2 w-5 h-5 shrink-0" />
+                <ArrowRight className="ml-1.5 w-4 h-4 shrink-0" />
               </Button>
             </div>
           </div>

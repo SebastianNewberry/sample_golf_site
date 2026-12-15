@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { SessionDate, formatTime12h } from "@/lib/session-schedule";
 import {
   Tooltip,
@@ -13,13 +13,34 @@ interface SessionCalendarProps {
   schedule: SessionDate[] | null;
   hideSessionCount?: boolean;
   embedded?: boolean;
+  /** Group availability cleanly by date with compact time ranges underneath (ideal for private instruction). */
+  compactByDate?: boolean;
 }
 
 export function SessionCalendar({
   schedule,
   hideSessionCount,
   embedded = false,
+  compactByDate = false,
 }: SessionCalendarProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [pinnedDateKey, setPinnedDateKey] = useState<string | null>(null);
+  const [hoveredDateKey, setHoveredDateKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pinnedDateKey) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        setPinnedDateKey(null);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, [pinnedDateKey]);
+
   const chromeClass = embedded
     ? "relative overflow-visible p-3"
     : "mt-4 bg-white border border-gray-200 rounded-lg p-3 shadow-sm relative overflow-visible";
@@ -40,49 +61,52 @@ export function SessionCalendar({
   }
 
 
-  // Parse dates from schedule
+  // Parse dates from schedule anchored at noon UTC so America/New_York formatting
+  // is identical on UTC SSR servers and all browser timezones
   const sessionDates = schedule.map((s) => {
-    const [year, month, day] = s.date.split("-").map(Number);
-    const date = new Date(year, month - 1, day);
+    const dateKey = s.date.includes("T") ? s.date.split("T")[0] : s.date;
+    const date = new Date(`${dateKey}T12:00:00Z`);
 
     return {
       date,
-      dateKey: s.date,
+      dateKey,
       startTime: s.startTime,
       endTime: s.endTime,
     };
   });
 
   // Get date range
-  const sortedDates = [...sessionDates].sort(
-    (a, b) => a.date.getTime() - b.date.getTime(),
+  const sortedDates = [...sessionDates].sort((a, b) =>
+    a.dateKey.localeCompare(b.dateKey),
   );
-  const minDate = sortedDates[0].date;
-  const maxDate = sortedDates[sortedDates.length - 1].date;
+  const [minY, minM] = sortedDates[0].dateKey.split("-").map(Number);
+  const [maxY, maxM] = sortedDates[sortedDates.length - 1].dateKey
+    .split("-")
+    .map(Number);
 
-  // Generate months between min and max date
-  const months: Date[] = [];
-  const currentDate = new Date(minDate);
-  currentDate.setDate(1);
-
-  while (currentDate <= maxDate) {
-    months.push(new Date(currentDate));
-    currentDate.setMonth(currentDate.getMonth() + 1);
+  // Generate months between min and max date (using year/month tuples anchored at noon UTC)
+  const months: Array<{ year: number; month: number }> = [];
+  let cursorY = minY;
+  let cursorM = minM - 1; // 0-indexed
+  const endM = maxM - 1;
+  while (cursorY < maxY || (cursorY === maxY && cursorM <= endM)) {
+    months.push({ year: cursorY, month: cursorM });
+    cursorM++;
+    if (cursorM > 11) {
+      cursorM = 0;
+      cursorY++;
+    }
   }
 
-  const getDaysInMonth = (date: Date): number => {
-    return new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  const getDaysInMonth = (year: number, month: number): number => {
+    return new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
   };
 
-  const getFirstDayOfMonth = (date: Date): number => {
-    return date.getDay();
+  const getFirstDayOfMonth = (year: number, month: number): number => {
+    return new Date(Date.UTC(year, month, 1)).getUTCDay();
   };
 
-  const getSessionsForDate = (date: Date) => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    const dateKey = `${year}-${month}-${day}`;
+  const getSessionsForDateKey = (dateKey: string) => {
     return sessionDates.filter((s) => s.dateKey === dateKey);
   };
 
@@ -97,8 +121,10 @@ export function SessionCalendar({
     let currentStart = sorted[0].startTime;
     let currentEnd = sorted[0].endTime;
     for (let i = 1; i < sorted.length; i++) {
-      if (sorted[i].startTime === currentEnd) {
-        currentEnd = sorted[i].endTime;
+      if (sorted[i].startTime <= currentEnd) {
+        if (sorted[i].endTime > currentEnd) {
+          currentEnd = sorted[i].endTime;
+        }
       } else {
         ranges.push({ start: currentStart, end: currentEnd });
         currentStart = sorted[i].startTime;
@@ -108,6 +134,38 @@ export function SessionCalendar({
     ranges.push({ start: currentStart, end: currentEnd });
     return ranges;
   };
+
+  // --- Build compact by-date schedule summary (for private instruction) ---
+  const compactDates = (() => {
+    if (!compactByDate) return [];
+    const byDate = new Map<
+      string,
+      { date: Date; slots: Array<{ startTime: string; endTime: string }> }
+    >();
+    for (const s of sortedDates) {
+      const existing = byDate.get(s.dateKey);
+      if (existing) {
+        existing.slots.push({ startTime: s.startTime, endTime: s.endTime });
+      } else {
+        byDate.set(s.dateKey, {
+          date: s.date,
+          slots: [{ startTime: s.startTime, endTime: s.endTime }],
+        });
+      }
+    }
+    return Array.from(byDate.entries()).map(([dateKey, entry]) => {
+      const dateLabel = entry.date.toLocaleDateString("en-US", {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        timeZone: "America/New_York",
+      });
+      const merged = getMergedTimeRanges(entry.slots).map(
+        (r) => `${formatTime12h(r.start)} – ${formatTime12h(r.end)}`,
+      );
+      return { dateKey, dateLabel, timeRanges: merged };
+    });
+  })();
 
   // --- Build grouped schedule summary (same style as cart) ---
   const groupedSchedule = (() => {
@@ -157,7 +215,7 @@ export function SessionCalendar({
   })();
 
   return (
-    <div className={chromeClass}>
+    <div ref={containerRef} className={chromeClass}>
       {!embedded && (
         <h3 className="text-sm font-bold text-gray-700 mb-3 uppercase tracking-wide">
           Session Schedule
@@ -165,23 +223,31 @@ export function SessionCalendar({
       )}
 
       <div className="grid grid-cols-2 gap-2 overflow-visible">
-        {months.map((monthDate, monthIndex) => {
-          const year = monthDate.getFullYear();
-          const month = monthDate.getMonth();
-          const daysInMonth = getDaysInMonth(monthDate);
-          const firstDay = getFirstDayOfMonth(monthDate);
+        {months.map(({ year, month }, monthIndex) => {
+          const daysInMonth = getDaysInMonth(year, month);
+          const firstDay = getFirstDayOfMonth(year, month);
 
-          const monthName = monthDate.toLocaleDateString("en-US", {
+          const monthAnchor = new Date(Date.UTC(year, month, 15, 12, 0, 0));
+          const monthName = monthAnchor.toLocaleDateString("en-US", {
             month: "short",
             timeZone: "America/New_York",
           });
 
-          const calendarDays = [];
+          const calendarDays: Array<{
+            dayNum: number;
+            dateKey: string;
+            anchor: Date;
+          } | null> = [];
           for (let i = 0; i < firstDay; i++) {
             calendarDays.push(null);
           }
           for (let i = 1; i <= daysInMonth; i++) {
-            calendarDays.push(new Date(year, month, i));
+            const dateKey = `${year}-${String(month + 1).padStart(2, "0")}-${String(i).padStart(2, "0")}`;
+            calendarDays.push({
+              dayNum: i,
+              dateKey,
+              anchor: new Date(`${dateKey}T12:00:00Z`),
+            });
           }
 
           return (
@@ -215,13 +281,17 @@ export function SessionCalendar({
                     );
                   }
 
-                  const sessions = getSessionsForDate(day);
+                  const sessions = getSessionsForDateKey(day.dateKey);
                   const isSessionDate = sessions.length > 0;
                   const ranges = getMergedTimeRanges(sessions);
+                  const isOpen =
+                    isSessionDate &&
+                    (pinnedDateKey === day.dateKey ||
+                      hoveredDateKey === day.dateKey);
 
                   return (
                     <TooltipProvider key={dayIndex} disableHoverableContent>
-                      <Tooltip delayDuration={0}>
+                      <Tooltip open={isOpen} delayDuration={0}>
                         <TooltipTrigger asChild>
                           <div
                             className={`aspect-square flex items-center justify-center text-[10px] rounded-sm transition-all relative group ${
@@ -229,9 +299,23 @@ export function SessionCalendar({
                                 ? "bg-green-500 text-white font-semibold cursor-pointer hover:bg-green-600"
                                 : "bg-white text-gray-700"
                             }`}
-                            onPointerDown={(e) => e.preventDefault()}
+                            onMouseEnter={() => {
+                              if (isSessionDate) setHoveredDateKey(day.dateKey);
+                            }}
+                            onMouseLeave={() => {
+                              setHoveredDateKey((prev) =>
+                                prev === day.dateKey ? null : prev,
+                              );
+                            }}
+                            onClick={(e) => {
+                              if (!isSessionDate) return;
+                              e.stopPropagation();
+                              setPinnedDateKey((prev) =>
+                                prev === day.dateKey ? null : day.dateKey,
+                              );
+                            }}
                           >
-                            {day.getDate()}
+                            {day.dayNum}
                           </div>
                         </TooltipTrigger>
                         {isSessionDate && (
@@ -240,7 +324,7 @@ export function SessionCalendar({
                             className="bg-gray-900 text-white text-xs border-none max-w-[200px] pointer-events-none"
                           >
                             <div className="font-semibold mb-1">
-                              {day.toLocaleDateString("en-US", {
+                              {day.anchor.toLocaleDateString("en-US", {
                                 weekday: "short",
                                 month: "short",
                                 day: "numeric",
@@ -268,27 +352,49 @@ export function SessionCalendar({
       </div>
 
       {/* Schedule Summary */}
-      <div className="mt-3 pt-3 border-t border-gray-100 space-y-2">
+      <div className="mt-3 pt-3 border-t border-gray-100">
         {!hideSessionCount && (
-          <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+          <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
             {schedule.length} Session{schedule.length !== 1 ? "s" : ""}
           </p>
         )}
-        {groupedSchedule.map((group, idx) => (
-          <div key={idx} className="border-l-2 border-green-300 pl-3 py-0.5">
-            <p className="font-semibold text-gray-800 text-sm">
-              {group.dayLabel} at {group.timeRange}
-            </p>
-            <p className="text-xs text-gray-500">
-              {group.dateRange}
-              {!hideSessionCount && group.count > 1 && (
-                <span className="text-gray-400 ml-1">
-                  ({group.count} sessions)
-                </span>
-              )}
-            </p>
+        {compactByDate ? (
+          <div className="max-h-56 overflow-y-auto pr-1 divide-y divide-gray-100">
+            {compactDates.map((entry) => (
+              <div key={entry.dateKey} className="py-1.5 first:pt-0 last:pb-0">
+                <p className="text-xs font-semibold text-gray-800 leading-snug">
+                  {entry.dateLabel}
+                </p>
+                <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-gray-600 leading-tight">
+                  {entry.timeRanges.map((range, idx) => (
+                    <span key={idx} className="whitespace-nowrap">
+                      {range}
+                      {idx < entry.timeRanges.length - 1 ? "," : ""}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
+        ) : (
+          <div className="space-y-2">
+            {groupedSchedule.map((group, idx) => (
+              <div key={idx} className="border-l-2 border-green-300 pl-3 py-0.5">
+                <p className="font-semibold text-gray-800 text-sm">
+                  {group.dayLabel} at {group.timeRange}
+                </p>
+                <p className="text-xs text-gray-500">
+                  {group.dateRange}
+                  {!hideSessionCount && group.count > 1 && (
+                    <span className="text-gray-400 ml-1">
+                      ({group.count} sessions)
+                    </span>
+                  )}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Legend */}

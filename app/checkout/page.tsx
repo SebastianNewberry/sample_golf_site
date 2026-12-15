@@ -2,7 +2,6 @@ import { redirect } from "next/navigation";
 import { getCart } from "@/app/actions/cart";
 import { CheckoutClient } from "./CheckoutClient";
 import React, { Suspense } from "react";
-import { Loader2 } from "lucide-react";
 
 export default async function CheckoutPage({
   searchParams,
@@ -21,13 +20,7 @@ export default async function CheckoutPage({
   }
 
   return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen flex items-center justify-center">
-          <Loader2 className="h-8 w-8 animate-spin text-gray-600" />
-        </div>
-      }
-    >
+    <Suspense fallback={<div className="min-h-screen bg-gray-100" />}>
       <CheckoutClient />
     </Suspense>
   );

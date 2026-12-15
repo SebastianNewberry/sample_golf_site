@@ -4,6 +4,16 @@
  * Defines the structure for the new individual date/time schedule format.
  */
 
+import { fromZonedTime } from "date-fns-tz";
+
+/**
+ * Normalize a date value (either "YYYY-MM-DD" or ISO string) to "YYYY-MM-DD".
+ */
+export function normalizeDateString(dateStr: string): string {
+  if (!dateStr) return "";
+  return dateStr.includes("T") ? dateStr.split("T")[0] : dateStr;
+}
+
 /**
  * Parse an ISO date string (YYYY-MM-DD) into a Date that represents that
  * calendar day in America/New_York.
@@ -18,7 +28,74 @@
  * @param isoDate Date string in YYYY-MM-DD format
  */
 export function parseLocalDate(isoDate: string): Date {
-  return new Date(`${isoDate}T12:00:00Z`);
+  return new Date(`${normalizeDateString(isoDate)}T12:00:00Z`);
+}
+
+/**
+ * Format a "YYYY-MM-DD" date string cleanly in America/New_York (e.g., "Jun 15, 2026").
+ */
+export function formatSlotDateDisplay(isoDate: string): string {
+  const normalized = normalizeDateString(isoDate);
+  if (!normalized) return "";
+  const date = parseLocalDate(normalized);
+  if (Number.isNaN(date.getTime())) return isoDate;
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "America/New_York",
+  });
+}
+
+/**
+ * Compute the exact earliest start Date (UTC instant) of a session in America/New_York.
+ * Uses the chronologically earliest slot in `schedule` JSON if present; otherwise falls
+ * back to `fallbackStartDate` (if string "YYYY-MM-DD", treated as start of day in ET).
+ */
+export function getSessionStartDateTime(
+  scheduleJson: unknown,
+  fallbackStartDate?: Date | string | null,
+): Date | null {
+  const schedule = parseSchedule(scheduleJson);
+  if (schedule && schedule.length > 0) {
+    let earliest: Date | null = null;
+    for (const slot of schedule) {
+      const dateStr = normalizeDateString(slot.date);
+      if (!dateStr || !slot.startTime) continue;
+      const dt = fromZonedTime(
+        `${dateStr} ${slot.startTime}`,
+        "America/New_York",
+      );
+      if (!Number.isNaN(dt.getTime()) && (!earliest || dt < earliest)) {
+        earliest = dt;
+      }
+    }
+    if (earliest) return earliest;
+  }
+
+  if (!fallbackStartDate) return null;
+  if (fallbackStartDate instanceof Date) {
+    return Number.isNaN(fallbackStartDate.getTime()) ? null : fallbackStartDate;
+  }
+  const str = String(fallbackStartDate).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return fromZonedTime(`${str} 00:00`, "America/New_York");
+  }
+  const parsed = new Date(str);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * Check if a session has already started relative to `now` in America/New_York.
+ */
+export function hasSessionStarted(
+  scheduleJson: unknown,
+  fallbackStartDate?: Date | string | null,
+  now: Date = new Date(),
+): boolean {
+  const startDt = getSessionStartDateTime(scheduleJson, fallbackStartDate);
+  if (!startDt) return false;
+  return now > startDt;
 }
 
 /**
