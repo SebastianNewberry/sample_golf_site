@@ -459,20 +459,14 @@ function StepOne({
                   rel="noopener noreferrer"
                   className="group flex flex-col rounded-xl border border-gray-200 overflow-hidden bg-white hover:border-[hsl(var(--golf-orange))]/50 hover:shadow-md transition-all h-full"
                 >
-                  <div
-                    className={`w-full h-24 relative overflow-hidden ${
-                      isContainLogo ? "bg-white" : "bg-gray-50"
-                    }`}
-                  >
+                  <div className="w-full h-24 relative overflow-hidden bg-gray-100">
                     <Image
                       src={programImage}
                       alt={p.name}
                       fill
                       sizes="256px"
                       className={
-                        isContainLogo
-                          ? "object-contain p-2"
-                          : "object-cover"
+                        isContainLogo ? "object-contain p-1.5" : "object-contain"
                       }
                     />
                   </div>
