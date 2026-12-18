@@ -1,67 +1,80 @@
 import Link from "next/link";
 import Image from "next/image";
+import { ArrowLeft, Calendar } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import logo from "@/public/logo.webp";
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen flex flex-col items-center justify-start pt-16 sm:pt-24 bg-gradient-to-br from-green-50 to-white relative overflow-hidden">
-      {/* Background Image with Overlay */}
-      <div className="absolute inset-0 opacity-10">
+    <div className="min-h-[calc(100svh-5.5rem)] flex flex-col items-center justify-center px-4 py-12 sm:py-16 bg-gradient-to-b from-green-50/60 via-white to-gray-50 relative overflow-hidden">
+      {/* Subtle Background Image */}
+      <div className="absolute inset-0 opacity-[0.06] pointer-events-none">
         <Image
           src="/hero.webp"
-          alt="Golf Course Background"
+          alt=""
           fill
+          sizes="100vw"
           className="object-cover"
           priority
         />
       </div>
 
-      {/* Content */}
-      <div className="relative z-10 text-center px-4 max-w-2xl mx-auto">
-        {/* Logo - Made even bigger without border */}
-        <div className="flex justify-center mb-10">
-          <Image src={logo} alt="Toski Golf Academy" />
-        </div>
-
-        {/* 404 Text with improved styling */}
-        <div className="mb-10">
-          <div className="relative inline-block mb-6">
-            <h1 className="text-9xl font-bold text-[hsl(var(--golf-green))] opacity-90">
-              404
-            </h1>
-            <div className="absolute inset-0 text-9xl font-bold text-[hsl(var(--golf-green-dark))] blur-sm -z-10"></div>
+      {/* Centered Card */}
+      <Card className="relative z-10 w-full max-w-md overflow-hidden bg-white/95 backdrop-blur-sm border border-gray-200/80 shadow-lg rounded-2xl">
+        <div className="p-6 sm:p-8 text-center">
+          <div className="flex justify-center mb-5">
+            <Image
+              src={logo}
+              alt="Toski Golf Academy"
+              className="h-10 sm:h-11 w-auto object-contain"
+              priority
+            />
           </div>
 
-          <h2 className="text-4xl font-bold text-gray-800 mb-6">
-            Oops! Page Not Found
-          </h2>
-        </div>
-
-        {/* Combined content box with text and quote */}
-        <Card className="p-8 mb-10 bg-white/80 backdrop-blur-sm border-2 border-[hsl(var(--golf-green))]/20 shadow-xl">
-          <p className="text-xl text-gray-700 leading-relaxed mb-6">
-            Looks like you've hit a ball out of bounds. The page you're looking
-            for doesn't exist or has been moved.
+          <p className="text-5xl sm:text-6xl font-extrabold tracking-tight text-[hsl(var(--golf-green))] leading-none mb-2">
+            404
           </p>
 
-          <blockquote className="text-xl text-gray-700 italic font-medium border-t pt-6">
-            "Every golfer has a bad day, but every bad day ends. Let's get you
-            back on course."
-          </blockquote>
-        </Card>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-900 mb-3">
+            Oops! Page Not Found
+          </h1>
 
-        {/* Action Buttons with improved styling */}
-        <div className="flex flex-col sm:flex-row gap-6 justify-center items-center">
-          <Button
-            asChild
-            className="bg-[hsl(var(--golf-orange))] hover:bg-[hsl(var(--golf-orange))]/90 text-white px-10 py-4 text-lg shadow-lg transition-all duration-300 hover:shadow-xl hover:scale-105"
-          >
-            <Link href="/">Return to Home</Link>
-          </Button>
+          <p className="text-sm sm:text-base text-gray-600 leading-relaxed mb-5">
+            Looks like you&apos;ve hit a ball out of bounds. The page
+            you&apos;re looking for doesn&apos;t exist or has been moved.
+          </p>
+
+          <blockquote className="text-xs sm:text-sm text-gray-500 italic border-t border-gray-100 pt-4 mb-6">
+            &ldquo;Every golfer has a bad day, but every bad day ends. Let&apos;s
+            get you back on course.&rdquo;
+          </blockquote>
+
+          <div className="flex flex-col sm:flex-row gap-2.5 justify-center items-center">
+            <Button
+              asChild
+              size="sm"
+              className="w-full sm:w-auto h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 hover:bg-green-700 text-white shadow-sm"
+            >
+              <Link href="/">
+                <ArrowLeft className="w-4 h-4 mr-1.5" />
+                Return to Home
+              </Link>
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="w-full sm:w-auto h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+            >
+              <Link href="/calendar">
+                <Calendar className="w-4 h-4 mr-1.5" />
+                View Schedule
+              </Link>
+            </Button>
+          </div>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

@@ -18,5 +18,5 @@ export function ProgramPageTitle({
 
   if (!title) return null;
 
-  return <h1 className={className}>{title}</h1>;
+  return <h2 className={className}>{title}</h2>;
 }

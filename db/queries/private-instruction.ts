@@ -52,16 +52,50 @@ export async function getPrivateInstructionSlots(
 
   const bookedSessions = [
     ...extractBookedSessions(activeSessions),
-    ...realBookings.map((booking) => ({
-      date: booking.startTime,
-      startTime: toESTTimeString(booking.startTime),
-      endTime: toESTTimeString(booking.endTime),
-    })),
+    // Split bookings that cross midnight into one block per Eastern day, so
+    // each day's availability is reduced correctly.
+    ...realBookings.flatMap((booking) => {
+      const startDt = new Date(booking.startTime);
+      const endDt = new Date(booking.endTime);
+      const dayOf = (d: Date) =>
+        d.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const startDay = dayOf(startDt);
+      const endDay = dayOf(endDt);
+      const endHHMM = toESTTimeString(endDt);
+      if (startDay === endDay) {
+        return [{ date: startDt, startTime: toESTTimeString(startDt), endTime: endHHMM }];
+      }
+      const spans: Array<{ date: Date; startTime: string; endTime: string }> = [];
+      let cursor = new Date(`${startDay}T12:00:00Z`);
+      for (let i = 0; i < 31; i++) {
+        const curDay = cursor.toISOString().split("T")[0];
+        if (curDay > endDay) break;
+        const isFirst = curDay === startDay;
+        const isLast = curDay === endDay;
+        if (!(isLast && endHHMM === "00:00")) {
+          spans.push({
+            date: isFirst ? startDt : new Date(`${curDay}T12:00:00Z`),
+            startTime: isFirst ? toESTTimeString(startDt) : "00:00",
+            endTime: isLast ? endHHMM : "24:00",
+          });
+        }
+        cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
+      }
+      return spans;
+    }),
   ];
 
   const rawSlots: RawSlot[] = availabilityData.flatMap((entry) => {
-    if (!Array.isArray(entry.schedule)) return [];
-    return entry.schedule.flatMap((slot) => {
+    let parsed: unknown = entry.schedule;
+    if (typeof parsed === "string") {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        return [];
+      }
+    }
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((slot) => {
       if (typeof slot !== "object" || slot === null) return [];
       const record = slot as Record<string, unknown>;
       if (

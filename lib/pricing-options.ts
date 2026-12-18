@@ -59,7 +59,6 @@ export function cartItemLineTotal(item: CartItemLineInput): number {
   const packagePrice = Number(meta.packagePrice);
   const packagePlayers = Number(meta.playersCount);
   if (
-    meta.isOnCourse &&
     Number.isFinite(packagePrice) &&
     packagePrice > 0 &&
     packagePlayers > 0 &&

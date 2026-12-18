@@ -1,21 +1,21 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
 import { programPageClientGrid } from "@/app/components/program-page-layout";
 import { DevelopmentalSeriesCard } from "@/app/components/DevelopmentalSeriesCard";
 import { JuniorProgramPageWrapper } from "@/app/components/JuniorProgramPageWrapper";
 import { ProgramFeaturesAndDetails } from "@/app/components/ProgramFeaturesAndDetails";
-import { ProgramSession } from "@/db/schema";
+import type { ProgramSession } from "@/lib/program-types";
 
 interface DevelopmentalSeriesPageWrapperProps {
   programId: string;
   programName: string;
   programPrice: number;
   duration: string;
+  description?: string | null;
+  imageUrl?: string | null;
   sessions: ProgramSession[];
   features: string[] | null;
-  details: string | any[] | null;
+  details: string | unknown[] | null;
   initialSessionId?: string;
 }
 
@@ -24,6 +24,8 @@ export function DevelopmentalSeriesPageWrapper({
   programName,
   programPrice,
   duration,
+  description,
+  imageUrl,
   sessions,
   features,
   details,
@@ -43,6 +45,8 @@ export function DevelopmentalSeriesPageWrapper({
             programName={programName}
             programPrice={programPrice}
             duration={duration}
+            description={description}
+            imageUrl={imageUrl}
             sessions={sessions}
             selectedSessionId={selectedSessionId}
             onSessionChange={onSessionChange}

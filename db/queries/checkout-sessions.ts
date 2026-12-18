@@ -11,9 +11,20 @@ export interface CheckoutOrderSummary {
   totalAmount: string;
   taxInclusive: boolean;
   discountLabel?: string;
+  promoAmount?: string;
+  promoLabel?: string;
+  giftCardAmount?: string;
+  giftCardLabel?: string;
+  giftCardLines?: Array<{ label: string; amount: string }>;
+  waivedAmount?: string;
 }
 
 interface CheckoutFormData {
+  /** Gift cards used on this order and how much each covered */
+  giftCards?: Array<{ id: string; amount: string }>;
+  /** Stripe Tax transaction ID recorded for $0 gift-card/promo orders (used for reversal on cancel) */
+  taxTransactionId?: string;
+  taxReversed?: boolean;
   items: {
     cartItemId: string;
     programId: string;

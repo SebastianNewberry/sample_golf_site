@@ -1,6 +1,6 @@
 "use client";
 
-import Image from "next/image";
+import Image, { type StaticImageData } from "next/image";
 import { ReactNode } from "react";
 import {
   ProgramPurchaseSection,
@@ -17,7 +17,7 @@ import {
 interface ProgramCardProps {
   imageUrl?: string;
   alt: string;
-  defaultImage: any;
+  defaultImage: StaticImageData | string;
   title: string;
   description: string;
   programId: string;
@@ -33,6 +33,26 @@ interface ProgramCardProps {
   /** Golf for Women — taller hero than standard program pages */
   tallImage?: boolean;
   imageFit?: "cover" | "contain";
+}
+
+function resolveProgramImageSrc(
+  imageUrl: string | undefined,
+  defaultImage: StaticImageData | string,
+): StaticImageData | string {
+  if (!imageUrl) return defaultImage;
+  // When the DB imageUrl points to the same local /public file as the static import,
+  // prefer the static import so Next.js uses its content-hashed URL and never serves
+  // a stale cached version after the asset is replaced.
+  if (typeof defaultImage !== "string" && imageUrl.startsWith("/")) {
+    const fileStem = imageUrl
+      .split("/")
+      .pop()
+      ?.replace(/\.[^.]+$/, "");
+    if (fileStem && defaultImage.src.includes(`/${fileStem}.`)) {
+      return defaultImage;
+    }
+  }
+  return imageUrl;
 }
 
 export function ProgramCard({
@@ -54,11 +74,13 @@ export function ProgramCard({
   tallImage = false,
   imageFit = "cover",
 }: ProgramCardProps) {
-  const imageFrame = tallImage
-    ? programCardImageFrameTall
-    : programCardImageFrame;
-  const imageFitClass =
-    imageFit === "contain" ? "object-contain" : "object-cover";
+  const isContain = imageFit === "contain";
+  const imageFrame = isContain
+    ? "relative w-full max-w-[600px] aspect-[5/3]"
+    : tallImage
+      ? programCardImageFrameTall
+      : programCardImageFrame;
+  const imageFitClass = isContain ? "object-contain" : "object-cover";
 
   return (
     <div className="bg-white rounded-xl shadow-lg overflow-hidden w-full min-w-0">
@@ -67,10 +89,11 @@ export function ProgramCard({
         <div className={imageFrame}>
           <div data-program-reveal className="h-full w-full">
             <Image
-              src={imageUrl || defaultImage}
+              src={resolveProgramImageSrc(imageUrl, defaultImage)}
               alt={alt}
-              width={600}
-              height={480}
+              width={1200}
+              height={960}
+              sizes="(max-width: 1024px) 100vw, 600px"
               className={`h-full w-full ${imageFitClass} ${imageClassName || ""}`}
               priority
             />

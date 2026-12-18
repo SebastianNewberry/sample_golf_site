@@ -1,21 +1,25 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
+import Link from "next/link";
 import { format, isSameDay, parseISO } from "date-fns";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Calendar as CalendarIcon, Clock, X } from "lucide-react";
+import { Calendar as CalendarIcon, Check, CheckCircle2, Clock, Loader2, ShoppingCart, X } from "lucide-react";
 import {
   Accordion,
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import {
+  getAddToCartButtonClass,
+  getBuyNowButtonClass,
+} from "@/app/components/program-page-layout";
+import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
 import { cn } from "@/lib/utils";
 
 // --- Types ---
@@ -39,16 +43,37 @@ export interface PrivateInstructionCalendarProps {
   durationMinutes?: number;
   maxSlots?: number;
   inCartSlots?: TimeSlot[];
+  onAddToCart?: () => void | Promise<void>;
+  onBuyNow?: () => void | Promise<void>;
+  isAddingToCart?: boolean;
+  isBuyNowLoading?: boolean;
+  showAddedSuccess?: boolean;
+  remainingBookableCount?: number;
+  prunedNotice?: string | null;
+  onDismissPrunedNotice?: () => void;
 }
 
-const START_HOUR = 8;
+const START_HOUR = 6;
 const END_HOUR = 22;
 
 // --- Helpers ---
-const getNowEST = () => {
-  const d = new Date();
-  const estString = d.toLocaleString("en-US", { timeZone: "America/New_York" });
-  return new Date(estString);
+const getNowESTParts = () => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+  const hour = Number(get("hour")) % 24;
+  const minute = Number(get("minute"));
+  return {
+    todayKey: `${get("year")}-${get("month")}-${get("day")}`,
+    nowMinutes: hour * 60 + minute,
+  };
 };
 
 const normalizeFromUTC = (date: Date | string) => {
@@ -65,9 +90,9 @@ const normalizeFromUTC = (date: Date | string) => {
 };
 
 const formatTime = (hour: number, minute: number) => {
-  const d = new Date();
-  d.setHours(hour, minute);
-  return format(d, "h:mm a");
+  const period = hour >= 12 ? "PM" : "AM";
+  const h12 = hour % 12 || 12;
+  return `${h12}:${minute.toString().padStart(2, "0")} ${period}`;
 };
 
 const formatTime24 = (h: number, m: number) =>
@@ -75,9 +100,7 @@ const formatTime24 = (h: number, m: number) =>
 
 const formatTime12 = (time24: string) => {
   const [h, m] = time24.split(":").map(Number);
-  const d = new Date();
-  d.setHours(h, m);
-  return format(d, "h:mm a");
+  return formatTime(h, m);
 };
 
 export function PrivateInstructionCalendar({
@@ -92,6 +115,14 @@ export function PrivateInstructionCalendar({
   maxSlots = 1,
   selectedSlot, // Keep for backward compat if needed, but prefer selectedSlots
   inCartSlots = [],
+  onAddToCart,
+  onBuyNow,
+  isAddingToCart = false,
+  isBuyNowLoading = false,
+  showAddedSuccess = false,
+  remainingBookableCount,
+  prunedNotice,
+  onDismissPrunedNotice,
 }: PrivateInstructionCalendarProps) {
   const [isMounted, setIsMounted] = useState(false);
 
@@ -102,9 +133,7 @@ export function PrivateInstructionCalendar({
   // Filter/trim available windows to exclude past times in EST without dropping
   // today's remaining afternoon availability once the morning startTime passes.
   const filteredAvailableSlots = useMemo(() => {
-    const nowEST = getNowEST();
-    const todayKey = format(nowEST, "yyyy-MM-dd");
-    const nowMinutes = nowEST.getHours() * 60 + nowEST.getMinutes();
+    const { todayKey, nowMinutes } = getNowESTParts();
     const nextSlotMinutes = Math.ceil((nowMinutes + 1) / 30) * 30;
     const toHHMM = (mins: number) =>
       `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
@@ -131,7 +160,7 @@ export function PrivateInstructionCalendar({
       }
     }
     return result;
-  }, [availableSlots]);
+  }, [availableSlots, open]);
 
   // Map of Available Intervals per Day (Merged)
   const dailyIntervalsMap = useMemo(() => {
@@ -210,16 +239,18 @@ export function PrivateInstructionCalendar({
       return;
     }
 
-    // Check if we are interacting with a slot already in cart (Prevent selection/interaction)
-    const inCart = inCartSlots.some((slot) => {
+    // Prevent selecting any range that overlaps an existing in-cart or selected private slot
+    const overlapsExisting = [...inCartSlots, ...selectedSlots].some((slot) => {
       const sDate = normalizeFromUTC(slot.date);
       if (!isSameDay(sDate, date)) return false;
       const [sH, sM] = slot.startTime.split(":").map(Number);
-      return sH === hour && sM === minute;
+      const [eH, eM] = slot.endTime.split(":").map(Number);
+      const slotStartMin = sH * 60 + sM;
+      const slotEndMin = eH * 60 + eM;
+      return startTotal < slotEndMin && endTotal > slotStartMin;
     });
 
-    if (inCart) {
-      // Optional: Alert user
+    if (overlapsExisting) {
       return;
     }
 
@@ -271,127 +302,247 @@ export function PrivateInstructionCalendar({
 
   if (!isMounted) return null;
 
+  const selectedCount = selectedSlots.length || (selectedSlot ? 1 : 0);
+  const progressPct = Math.min(100, Math.round((selectedCount / Math.max(1, maxSlots)) * 100));
   const isComplete =
     selectedSlots.length >= maxSlots || (!!selectedSlot && maxSlots === 1);
-  const isMaxReached = selectedSlots.length >= maxSlots;
+
+  const isBusy = isAddingToCart || isBuyNowLoading;
+  const hasInsufficientRemaining =
+    !isBuyNowLoading &&
+    typeof remainingBookableCount === "number" &&
+    remainingBookableCount < maxSlots;
+  const remainingNeeded = Math.max(0, maxSlots - selectedCount);
+  const actionsDisabled = !isComplete || isBusy || hasInsufficientRemaining;
+  const footerBlockReason = isBusy
+    ? null
+    : hasInsufficientRemaining
+      ? inCartSlots.length > 0 || showAddedSuccess
+        ? "All remaining spots for this package are in your cart."
+        : "Not enough open times remain for this package."
+      : !isComplete
+        ? `Select ${remainingNeeded} more time slot${remainingNeeded === 1 ? "" : "s"} to continue`
+        : null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[95vw] max-h-[95vh] w-full h-[90vh] p-0 gap-0 overflow-hidden bg-white/95 backdrop-blur-xl border-gray-200 shadow-2xl rounded-xl flex flex-col">
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && isBusy) return;
+        onOpenChange(nextOpen);
+      }}
+    >
+      <DialogContent className="max-w-[95vw] xl:max-w-5xl max-h-[92dvh] w-full h-[88dvh] p-0 gap-0 overflow-hidden bg-white border border-gray-200 shadow-2xl rounded-2xl sm:rounded-2xl flex flex-col [&>button]:right-3.5 [&>button]:top-3.5 sm:[&>button]:right-4 sm:[&>button]:top-4 [&>button]:h-7 [&>button]:w-7 sm:[&>button]:h-8 sm:[&>button]:w-8 [&>button_svg]:h-3.5 [&>button_svg]:w-3.5 sm:[&>button_svg]:h-4 sm:[&>button_svg]:w-4 [&>button]:rounded-full [&>button]:border [&>button]:border-gray-200 [&>button]:bg-white [&>button]:text-gray-500 [&>button]:flex [&>button]:items-center [&>button]:justify-center [&>button]:shadow-xs [&>button]:opacity-100 [&>button]:hover:bg-gray-100 [&>button]:hover:text-gray-900 [&>button]:transition-colors">
         {/* Header */}
-        <div className="flex-none p-6 border-b border-gray-100 flex items-center justify-between bg-white/50">
-          <div className="flex items-center gap-4">
-            <div>
-              <DialogTitle className="text-lg sm:text-2xl font-bold text-gray-900">
-                Pick a Time {programName ? `— ${programName}` : ""}
+        <div className="flex-none px-4 py-3 pr-12 sm:px-5 sm:py-3.5 sm:pr-14 border-b border-gray-100 flex items-center justify-between gap-3 bg-white">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="hidden sm:flex h-9 w-9 rounded-lg bg-[hsl(var(--golf-green))]/10 text-[hsl(var(--golf-green))] items-center justify-center shrink-0">
+              <CalendarIcon className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <DialogTitle className="text-sm sm:text-base font-bold text-gray-900 leading-snug">
+                Pick a Time{programName ? ` — ${programName}` : ""}
               </DialogTitle>
-              <p className="text-sm text-gray-500 mt-1 flex items-center gap-2">
-                <Clock className="w-4 h-4" />
-                Select {maxSlots > 1 ? `up to ${maxSlots}` : "an"} available
-                time slot{maxSlots > 1 ? "s" : ""} • Timezone: EST
+              <p className="text-[11px] sm:text-xs text-gray-500 mt-0.5 flex items-center gap-1.5 leading-snug">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>
+                  Select {maxSlots > 1 ? `${maxSlots}` : "an"} available
+                  time slot{maxSlots > 1 ? "s" : ""} • Eastern Time (ET)
+                </span>
               </p>
             </div>
           </div>
 
           {/* Legend */}
-          <div className="hidden lg:flex items-center gap-4 text-sm text-gray-500">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 bg-[hsl(var(--golf-green))] rounded-sm"></div>
+          <div className="hidden lg:flex items-center gap-4 text-xs font-medium text-gray-500 shrink-0">
+            <div className="flex items-center gap-1.5">
+              <div className="w-3 h-3 bg-[hsl(var(--golf-green))] rounded-sm" />
               <span>Selected</span>
             </div>
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 bg-white border border-gray-200 rounded-sm"></div>
+            <div className="flex items-center gap-1.5">
+              <div className="w-3 h-3 bg-white border border-gray-300 rounded-sm" />
               <span>Available</span>
             </div>
+            {inCartSlots.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <div className="w-3 h-3 bg-gray-100 border border-dashed border-gray-400 rounded-sm" />
+                <span>In Cart</span>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Main Content */}
         <div className="flex-1 overflow-hidden flex flex-col md:flex-row">
           {/* --- LIST VIEW --- */}
-          <div className="flex-1 flex flex-col bg-gray-50/50 min-w-0 overflow-hidden">
-            <div className="flex-1 overflow-auto p-6">
-              <div className="max-w-3xl mx-auto space-y-4">
-                <Accordion type="single" collapsible className="w-full">
-                  {sortedAvailableDates.map((dateKey) => {
-                    const [yearNum, monthNum, dayNum] = dateKey
-                      .split("-")
-                      .map(Number);
-                    const displayDate = new Date(
-                      yearNum,
-                      monthNum - 1,
-                      dayNum,
-                    );
-
-                    // Calculate available slots for this date
-                    const availableTimesForDay = [];
-                    const intervals = dailyIntervalsMap.get(dateKey) || [];
-
-                    // Iterate through all 30-min slots in the day (aligned with END_HOUR clamp)
-                    for (let t = START_HOUR * 60; t < END_HOUR * 60; t += 30) {
-                      const startTotal = t;
-                      const endTotal = startTotal + durationMinutes;
-                      if (endTotal > END_HOUR * 60) continue;
-
-                      // Check if fits in interval
-                      const fits = intervals.some(
-                        (iv) => startTotal >= iv.start && endTotal <= iv.end,
+          <div className="flex-1 flex flex-col bg-gray-50/70 min-w-0 overflow-hidden">
+            <div className="flex-1 overflow-auto p-4 sm:p-6">
+              <div className="max-w-3xl mx-auto space-y-3">
+                {prunedNotice && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start justify-between gap-3">
+                    <span>{prunedNotice}</span>
+                    {onDismissPrunedNotice && (
+                      <button
+                        type="button"
+                        onClick={onDismissPrunedNotice}
+                        className="text-amber-700 hover:text-amber-900 font-semibold shrink-0 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
+                )}
+                {hasInsufficientRemaining && (
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900">
+                    {inCartSlots.length > 0 || showAddedSuccess
+                      ? "All remaining open times for this package are already in your cart. View your cart below or close this window to choose a different package."
+                      : `Fewer than ${maxSlots} open ${maxSlots === 1 ? "time remains" : "times remain"} for this package. Close this window to pick another package.`}
+                  </div>
+                )}
+                {(() => {
+                  const visibleDays = sortedAvailableDates
+                    .map((dateKey) => {
+                      const [yearNum, monthNum, dayNum] = dateKey
+                        .split("-")
+                        .map(Number);
+                      const displayDate = new Date(
+                        yearNum,
+                        monthNum - 1,
+                        dayNum,
                       );
 
-                      if (fits) {
-                        const h = Math.floor(t / 60);
-                        const m = t % 60;
-                        availableTimesForDay.push({ h, m });
+                      const availableTimesForDay: Array<{ h: number; m: number }> =
+                        [];
+                      const intervals = dailyIntervalsMap.get(dateKey) || [];
+
+                      for (let t = START_HOUR * 60; t < END_HOUR * 60; t += 30) {
+                        const startTotal = t;
+                        const endTotal = startTotal + durationMinutes;
+                        if (endTotal > END_HOUR * 60) continue;
+
+                        const fits = intervals.some(
+                          (iv) => startTotal >= iv.start && endTotal <= iv.end,
+                        );
+
+                        if (fits) {
+                          availableTimesForDay.push({
+                            h: Math.floor(t / 60),
+                            m: t % 60,
+                          });
+                        }
                       }
-                    }
 
-                    if (availableTimesForDay.length === 0) return null;
+                      if (availableTimesForDay.length === 0) return null;
 
-                    // Count actually selectable (non-in-cart, non-overlapping) times for header accuracy
-                    const selectableTimesCount = availableTimesForDay.filter(
-                      ({ h, m }) => {
-                        const curStart = h * 60 + m;
-                        const curEnd = curStart + durationMinutes;
-                        const overlapsInCart = inCartSlots.some((slot) => {
-                          if (!isSameDay(normalizeFromUTC(slot.date), displayDate))
-                            return false;
-                          const [sH, sM] = slot.startTime.split(":").map(Number);
-                          const [eH, eM] = slot.endTime.split(":").map(Number);
-                          return curStart < eH * 60 + eM && curEnd > sH * 60 + sM;
-                        });
-                        if (overlapsInCart) return false;
-                        const overlapsSelected = selectedSlots.some((slot) => {
-                          if (!isSameDay(normalizeFromUTC(slot.date), displayDate))
-                            return false;
-                          const [sH, sM] = slot.startTime.split(":").map(Number);
-                          const [eH, eM] = slot.endTime.split(":").map(Number);
-                          return curStart < eH * 60 + eM && curEnd > sH * 60 + sM;
-                        });
-                        return !overlapsSelected;
-                      },
-                    ).length;
+                      const selectedOnThisDayCount = selectedSlots.filter((s) =>
+                        isSameDay(normalizeFromUTC(s.date), displayDate),
+                      ).length;
 
-                    return (
-                      <AccordionItem
-                        key={dateKey}
-                        value={dateKey}
-                        className="bg-white border rounded-xl shadow-sm mb-3 px-4 last:mb-0"
-                      >
-                        <AccordionTrigger className="hover:no-underline py-4">
-                          <div className="flex items-center gap-4">
-                            <div className="text-left">
-                              <p className="font-bold text-lg text-gray-900">
-                                {format(displayDate, "EEEE, MMMM d, yyyy")}
-                              </p>
-                              <p className="text-sm text-gray-500 font-medium">
-                                {selectableTimesCount} available{" "}
-                                {selectableTimesCount === 1 ? "time" : "times"}
-                              </p>
+                      const selectableTimesCount = availableTimesForDay.filter(
+                        ({ h, m }) => {
+                          const curStart = h * 60 + m;
+                          const curEnd = curStart + durationMinutes;
+                          const overlapsInCart = inCartSlots.some((slot) => {
+                            if (
+                              !isSameDay(normalizeFromUTC(slot.date), displayDate)
+                            )
+                              return false;
+                            const [sH, sM] = slot.startTime.split(":").map(Number);
+                            const [eH, eM] = slot.endTime.split(":").map(Number);
+                            return curStart < eH * 60 + eM && curEnd > sH * 60 + sM;
+                          });
+                          if (overlapsInCart) return false;
+                          const overlapsSelected = selectedSlots.some((slot) => {
+                            if (
+                              !isSameDay(normalizeFromUTC(slot.date), displayDate)
+                            )
+                              return false;
+                            const [sH, sM] = slot.startTime.split(":").map(Number);
+                            const [eH, eM] = slot.endTime.split(":").map(Number);
+                            return curStart < eH * 60 + eM && curEnd > sH * 60 + sM;
+                          });
+                          return !overlapsSelected;
+                        },
+                      ).length;
+
+                      // Hide days where every slot is already held in the cart (unless selected here)
+                      if (selectableTimesCount === 0 && selectedOnThisDayCount === 0) {
+                        return null;
+                      }
+
+                      return {
+                        dateKey,
+                        displayDate,
+                        availableTimesForDay,
+                        selectedOnThisDayCount,
+                        selectableTimesCount,
+                      };
+                    })
+                    .filter((d): d is NonNullable<typeof d> => d !== null);
+
+                  return (
+                    <Accordion
+                      key={visibleDays[0]?.dateKey ?? "empty"}
+                      type="single"
+                      collapsible
+                      defaultValue={visibleDays[0]?.dateKey}
+                      className="w-full space-y-3"
+                    >
+                      {visibleDays.map(
+                        ({
+                          dateKey,
+                          displayDate,
+                          availableTimesForDay,
+                          selectedOnThisDayCount,
+                          selectableTimesCount,
+                        }) => (
+                          <AccordionItem
+                            key={dateKey}
+                            value={dateKey}
+                            className={cn(
+                              "bg-white border rounded-xl shadow-xs transition-colors overflow-hidden",
+                              selectedOnThisDayCount > 0
+                                ? "border-[hsl(var(--golf-green))]/50"
+                                : "border-gray-200/80 hover:border-gray-300",
+                            )}
+                          >
+                            <AccordionTrigger className="hover:no-underline px-3.5 py-3 sm:px-4 sm:py-3.5">
+                              <div className="flex items-center gap-3 sm:gap-3.5 text-left min-w-0">
+                                <div
+                                  className={cn(
+                                    "w-9 h-9 sm:w-11 sm:h-11 rounded-lg sm:rounded-xl flex flex-col items-center justify-center shrink-0 font-bold",
+                                    selectedOnThisDayCount > 0
+                                      ? "bg-[hsl(var(--golf-green))] text-white"
+                                      : "bg-gray-100 text-gray-700",
+                                  )}
+                                >
+                                  <span className="text-[9px] sm:text-[10px] uppercase leading-none opacity-80">
+                                    {format(displayDate, "MMM")}
+                                  </span>
+                                  <span className="text-sm sm:text-base leading-none mt-0.5">
+                                    {format(displayDate, "d")}
+                                  </span>
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-sm sm:text-base text-gray-900 leading-snug">
+                                    {format(displayDate, "EEEE, MMMM d, yyyy")}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                                    <span className="text-[11px] sm:text-xs text-gray-500 font-medium">
+                                      {selectableTimesCount} available{" "}
+                                      {selectableTimesCount === 1 ? "time" : "times"}
+                                    </span>
+                                    {selectedOnThisDayCount > 0 && (
+                                      <span className="text-[11px] font-semibold text-[hsl(var(--golf-green))] bg-[hsl(var(--golf-green))]/10 px-2 py-0.5 rounded-full">
+                                        {selectedOnThisDayCount} selected
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </AccordionTrigger>
-                        <AccordionContent className="pb-6 pt-2">
-                          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3 p-1">
+                        <AccordionContent className="px-4 pb-4 pt-1 border-t border-gray-100">
+                          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 pt-3">
                             {availableTimesForDay.map(({ h, m }) => {
                               const currentStartTotal = h * 60 + m;
                               const currentEndTotal =
@@ -468,10 +619,10 @@ export function PrivateInstructionCalendar({
 
                               return (
                                 <button
+                                  type="button"
                                   key={`${h}-${m}`}
                                   onClick={() => {
-                                    // Check overlap or in cart
-                                    let isInCart = false;
+                                    let slotInCart = false;
                                     inCartSlots.forEach((s) => {
                                       if (
                                         !isSameDay(
@@ -483,59 +634,99 @@ export function PrivateInstructionCalendar({
                                       const [sH, sM] = s.startTime
                                         .split(":")
                                         .map(Number);
-                                      if (sH === h && sM === m) isInCart = true;
+                                      if (sH === h && sM === m)
+                                        slotInCart = true;
                                     });
 
-                                    // NEW: Check if max reached
                                     const limitReached =
                                       selectedSlots.length >= maxSlots;
-                                    // If max reached, only allow clicking if it IS already select (to toggle off/remove)
-                                    // But wait, the remove logic for list view is... actually this button doesn't handle remove directly?
-                                    // Let's check handleSlotClick. It DOES handle remove.
-                                    // So if isSelected, we allow click.
-                                    // If !isSelected and limitReached, we disable.
 
                                     if (
+                                      !isBusy &&
+                                      !hasInsufficientRemaining &&
                                       !isOverlap &&
-                                      !isInCart &&
+                                      !slotInCart &&
                                       (!limitReached || isSelected)
                                     ) {
                                       handleSlotClick(displayDate, h, m);
                                     }
                                   }}
                                   disabled={
+                                    isBusy ||
+                                    hasInsufficientRemaining ||
                                     isOverlap ||
                                     (selectedSlots.length >= maxSlots &&
                                       !isSelected)
                                   }
+                                  title={
+                                    isInCart
+                                      ? "Already in your cart"
+                                      : undefined
+                                  }
                                   className={cn(
-                                    "px-1 sm:px-2 py-2 sm:py-3 rounded-lg text-[11px] sm:text-sm font-bold border-2 transition-all shadow-sm cursor-pointer",
+                                    "px-2 rounded-lg text-xs sm:text-sm font-semibold border transition-all",
+                                    isInCart ? "py-1" : "py-2.5",
                                     isSelected
-                                      ? "bg-[hsl(var(--golf-green))] border-[hsl(var(--golf-green))] text-white shadow-md transform scale-105"
+                                      ? isBusy || hasInsufficientRemaining
+                                        ? "bg-[hsl(var(--golf-green))] border-[hsl(var(--golf-green))] text-white shadow-sm ring-2 ring-[hsl(var(--golf-green))]/25 opacity-80 cursor-not-allowed"
+                                        : "bg-[hsl(var(--golf-green))] border-[hsl(var(--golf-green))] text-white shadow-sm ring-2 ring-[hsl(var(--golf-green))]/25 cursor-pointer"
                                       : isInCart
-                                        ? "bg-[hsl(var(--golf-green))]/80 border-[hsl(var(--golf-green))] text-white shadow-md cursor-default opacity-80"
-                                        : isOverlap ||
+                                        ? "bg-gray-100 border-gray-300 border-dashed text-gray-600 cursor-default"
+                                        : isBusy ||
+                                            hasInsufficientRemaining ||
+                                            isOverlap ||
                                             (selectedSlots.length >= maxSlots &&
                                               !isSelected)
-                                          ? "bg-gray-50 border-gray-100 text-gray-300 cursor-not-allowed" // Disabled style
-                                          : "bg-white border-gray-100 text-gray-700 hover:border-green-300 hover:bg-green-50 hover:shadow-md",
+                                          ? "bg-gray-50 border-gray-100 text-gray-300 cursor-not-allowed"
+                                          : "bg-white border-gray-200 text-gray-800 hover:border-[hsl(var(--golf-green))] hover:bg-[hsl(var(--golf-green))]/5 hover:text-[hsl(var(--golf-green))] shadow-2xs cursor-pointer",
                                   )}
                                 >
-                                  {formatTime(h, m)}
+                                  {isInCart ? (
+                                    <span className="flex flex-col items-center justify-center leading-tight">
+                                      <span>{formatTime(h, m)}</span>
+                                      <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-gray-500 mt-0.5">
+                                        <ShoppingCart className="w-2.5 h-2.5" />
+                                        In cart
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    formatTime(h, m)
+                                  )}
                                 </button>
                               );
                             })}
                           </div>
                         </AccordionContent>
                       </AccordionItem>
-                    );
-                  })}
-                </Accordion>
+                      ))}
+                    </Accordion>
+                  );
+                })()}
 
-                {sortedAvailableDates.length === 0 && (
-                  <div className="text-center py-12">
-                    <p className="text-gray-500">
-                      No available dates found. Please try again later.
+                {sortedAvailableDates.every((dateKey) => {
+                  const [yearNum, monthNum, dayNum] = dateKey.split("-").map(Number);
+                  const displayDate = new Date(yearNum, monthNum - 1, dayNum);
+                  const intervals = dailyIntervalsMap.get(dateKey) || [];
+                  for (let t = START_HOUR * 60; t < END_HOUR * 60; t += 30) {
+                    const endTotal = t + durationMinutes;
+                    if (endTotal > END_HOUR * 60) continue;
+                    if (!intervals.some((iv) => t >= iv.start && endTotal <= iv.end)) continue;
+                    const overlapsInCart = inCartSlots.some((slot) => {
+                      if (!isSameDay(normalizeFromUTC(slot.date), displayDate)) return false;
+                      const [sH, sM] = slot.startTime.split(":").map(Number);
+                      const [eH, eM] = slot.endTime.split(":").map(Number);
+                      return t < eH * 60 + eM && endTotal > sH * 60 + sM;
+                    });
+                    if (!overlapsInCart) return false;
+                  }
+                  return true;
+                }) && (
+                  <div className="text-center py-12 bg-white rounded-xl border border-dashed border-gray-200 px-6">
+                    <Clock className="w-8 h-8 text-gray-300 mx-auto mb-2" />
+                    <p className="text-sm text-gray-500">
+                      {showAddedSuccess || inCartSlots.length > 0
+                        ? "All remaining open times for this package are in your cart."
+                        : `No available times fit this package duration (${durationMinutes} minutes). Please try another package or check back later.`}
                     </p>
                   </div>
                 )}
@@ -544,82 +735,113 @@ export function PrivateInstructionCalendar({
           </div>
 
           {/* Sidebar */}
-          <div className="w-full md:w-80 md:border-l border-t md:border-t-0 bg-white flex flex-col min-h-0 z-20 shadow-xl overflow-hidden">
+          <div className="w-full md:w-80 lg:w-[340px] md:border-l border-t md:border-t-0 border-gray-200 bg-white flex flex-col min-h-0 z-20 overflow-hidden">
             {/* Desktop sidebar (always visible) */}
             <div className="hidden md:flex md:flex-col md:flex-1 min-h-0 overflow-hidden">
-              <div className="p-6 border-b">
-                <div className="flex items-center justify-between mb-1">
-                  <h3 className="font-bold text-lg text-gray-900">
+              <div className="p-5 border-b border-gray-100 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-base text-gray-900">
                     Selected Times
                   </h3>
-                  <span className="text-xs font-semibold bg-gray-100 px-2 py-1 rounded-full text-gray-600">
-                    {selectedSlots.length || (selectedSlot ? 1 : 0)} /{" "}
-                    {maxSlots}
+                  <span
+                    className={cn(
+                      "text-xs font-semibold px-2.5 py-0.5 rounded-full",
+                      isComplete
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-gray-100 text-gray-600",
+                    )}
+                  >
+                    {selectedCount} / {maxSlots}
                   </span>
+                </div>
+                <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[hsl(var(--golf-green))] rounded-full transition-all duration-300"
+                    style={{ width: `${progressPct}%` }}
+                  />
                 </div>
                 <p
                   className={cn(
-                    "text-sm",
-                    isComplete ? "text-red-600 font-semibold" : "text-gray-500",
+                    "text-xs flex items-center gap-1.5",
+                    isComplete
+                      ? "text-[hsl(var(--golf-green))] font-semibold"
+                      : "text-gray-500",
                   )}
                 >
-                  {isComplete
-                    ? `All ${maxSlots} session(s) have been scheduled. Please confirm selection.`
-                    : `Please select ${maxSlots - (selectedSlots?.length || 0)} more slot${maxSlots - (selectedSlots?.length || 0) !== 1 ? "s" : ""}`}
+                  {isComplete && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                  <span>
+                    {isComplete
+                      ? `All ${maxSlots} session${maxSlots !== 1 ? "s" : ""} selected. Ready below.`
+                      : `Select ${maxSlots - selectedCount} more slot${maxSlots - selectedCount !== 1 ? "s" : ""} to continue.`}
+                  </span>
                 </p>
               </div>
 
-              <div className="flex-1 p-6 space-y-4 overflow-y-auto min-h-0">
+              <div className="flex-1 p-5 space-y-3 overflow-y-auto min-h-0 bg-gray-50/40">
                 {selectedSlots.length > 0 || selectedSlot ? (
                   <>
                     {selectedSlots.map((slot, idx) => (
                       <div
                         key={idx}
-                        className="p-4 rounded-xl border-2 border-[hsl(var(--golf-green))] bg-[hsl(var(--golf-green))]/5 relative group"
+                        className="p-3.5 rounded-xl border border-[hsl(var(--golf-green))]/30 bg-white shadow-xs hover:border-[hsl(var(--golf-green))]/60 transition-colors flex items-center justify-between gap-3"
                       >
-                        <button
-                          onClick={() => onRemoveSlot && onRemoveSlot(slot)}
-                          className="absolute top-3 right-3 w-6 h-6 flex items-center justify-center text-white bg-red-500 shadow-sm hover:bg-red-600 rounded-full transition-all cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                        <div>
-                            <p className="font-bold text-gray-900 text-lg pr-10">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-lg bg-[hsl(var(--golf-green))]/10 text-[hsl(var(--golf-green))] flex items-center justify-center shrink-0">
+                            <CalendarIcon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-gray-900 text-sm truncate">
                               {format(
                                 normalizeFromUTC(slot.date),
                                 "EEEE, MMM d",
                               )}
                             </p>
-                            <p className="font-medium text-[hsl(var(--golf-green))] text-base mt-0.5">
-                              {formatTime12(slot.startTime)} -{" "}
+                            <p className="font-medium text-[hsl(var(--golf-green))] text-xs mt-0.5">
+                              {formatTime12(slot.startTime)} –{" "}
                               {formatTime12(slot.endTime)}
                             </p>
                           </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onRemoveSlot && onRemoveSlot(slot)}
+                          aria-label="Remove selected time"
+                          title="Remove"
+                          className="h-7 w-7 rounded-full flex items-center justify-center text-gray-400 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
                       </div>
                     ))}
                     {selectedSlot && selectedSlots.length === 0 && (
-                      <div className="p-4 rounded-xl border-2 border-[hsl(var(--golf-green))] bg-[hsl(var(--golf-green))]/5">
-                      <div>
-                            <p className="font-bold text-gray-900 text-lg">
-                              {format(
-                                normalizeFromUTC(selectedSlot.date),
-                                "EEEE, MMM d",
-                              )}
-                            </p>
-                            <p className="font-medium text-[hsl(var(--golf-green))] text-base mt-0.5">
-                              {formatTime12(selectedSlot.startTime)} -{" "}
-                              {formatTime12(selectedSlot.endTime)}
-                            </p>
-                          </div>
+                      <div className="p-3.5 rounded-xl border border-[hsl(var(--golf-green))]/30 bg-white shadow-xs flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-lg bg-[hsl(var(--golf-green))]/10 text-[hsl(var(--golf-green))] flex items-center justify-center shrink-0">
+                          <CalendarIcon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-gray-900 text-sm truncate">
+                            {format(
+                              normalizeFromUTC(selectedSlot.date),
+                              "EEEE, MMM d",
+                            )}
+                          </p>
+                          <p className="font-medium text-[hsl(var(--golf-green))] text-xs mt-0.5">
+                            {formatTime12(selectedSlot.startTime)} –{" "}
+                            {formatTime12(selectedSlot.endTime)}
+                          </p>
+                        </div>
                       </div>
                     )}
                   </>
                 ) : (
-                  <div className="text-center py-6 border-2 border-dashed rounded-xl border-gray-200">
+                  <div className="text-center py-8 px-4 border border-dashed rounded-xl border-gray-200 bg-white">
                     <Clock className="w-6 h-6 text-gray-300 mx-auto mb-2" />
-                    <p className="text-gray-400 text-sm">No time selected.</p>
+                    <p className="text-gray-500 text-sm font-medium">
+                      No time selected yet
+                    </p>
                     <p className="text-gray-400 text-xs mt-1">
-                      Select an available time from the list.
+                      Choose an available time from the list.
                     </p>
                   </div>
                 )}
@@ -630,52 +852,55 @@ export function PrivateInstructionCalendar({
             <div className="md:hidden">
               <Accordion type="single" collapsible>
                 <AccordionItem value="selected-times" className="border-0">
-                  <AccordionTrigger className="px-4 py-3 hover:no-underline">
-                    <div className="flex items-center gap-3 w-full">
-                      <h3 className="font-bold text-base text-gray-900">
+                  <AccordionTrigger className="px-4 py-3 hover:no-underline [&>svg]:rotate-180 [&[data-state=open]>svg]:rotate-0">
+                    <div className="flex items-center gap-2.5 w-full">
+                      <h3 className="font-bold text-sm text-gray-900">
                         Selected Times
                       </h3>
-                      <span className="text-xs font-semibold bg-gray-100 px-2 py-0.5 rounded-full text-gray-600">
-                        {selectedSlots.length || (selectedSlot ? 1 : 0)} /{" "}
-                        {maxSlots}
+                      <span
+                        className={cn(
+                          "text-xs font-semibold px-2 py-0.5 rounded-full",
+                          isComplete
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-gray-100 text-gray-600",
+                        )}
+                      >
+                        {selectedCount} / {maxSlots}
                       </span>
                     </div>
                   </AccordionTrigger>
                   <AccordionContent className="px-4 pb-3">
                     <p
                       className={cn(
-                        "text-xs mb-3",
+                        "text-xs mb-2.5 flex items-center gap-1.5",
                         isComplete
-                          ? "text-red-600 font-semibold"
+                          ? "text-[hsl(var(--golf-green))] font-semibold"
                           : "text-gray-500",
                       )}
                     >
-                      {isComplete
-                        ? `All ${maxSlots} session(s) scheduled. Confirm below.`
-                        : `Select ${maxSlots - (selectedSlots?.length || 0)} more slot${maxSlots - (selectedSlots?.length || 0) !== 1 ? "s" : ""}`}
+                      {isComplete && (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {isComplete
+                          ? `All ${maxSlots} session${maxSlots !== 1 ? "s" : ""} scheduled. Ready below.`
+                          : `Select ${maxSlots - selectedCount} more slot${maxSlots - selectedCount !== 1 ? "s" : ""}`}
+                      </span>
                     </p>
-                    <div className="space-y-3 max-h-[140px] overflow-y-auto">
+                    <div className="space-y-2 max-h-[92px] overflow-y-auto pr-1">
                       {selectedSlots.length > 0 || selectedSlot ? (
                         <>
                           {selectedSlots.map((slot, idx) => (
                             <div
                               key={idx}
-                              className="p-3 rounded-lg border-2 border-[hsl(var(--golf-green))] bg-[hsl(var(--golf-green))]/5 relative"
+                              className="p-2.5 rounded-lg border border-[hsl(var(--golf-green))]/30 bg-white flex items-center justify-between gap-2"
                             >
-                              <button
-                                onClick={() =>
-                                  onRemoveSlot && onRemoveSlot(slot)
-                                }
-                                className="absolute top-2 right-2 w-5 h-5 flex items-center justify-center text-white bg-red-500 shadow-sm hover:bg-red-600 rounded-full transition-all cursor-pointer"
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                              <div className="flex items-center gap-2">
-                                <div className="p-1.5 bg-[hsl(var(--golf-green))] rounded-md text-white">
-                                  <CalendarIcon className="w-4 h-4" />
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="w-7 h-7 bg-[hsl(var(--golf-green))]/10 text-[hsl(var(--golf-green))] rounded-md flex items-center justify-center shrink-0">
+                                  <CalendarIcon className="w-3.5 h-3.5" />
                                 </div>
-                                <div>
-                                  <p className="font-bold text-gray-900 text-sm">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-gray-900 text-xs truncate">
                                     {format(
                                       normalizeFromUTC(slot.date),
                                       "EEE, MMM d",
@@ -687,26 +912,36 @@ export function PrivateInstructionCalendar({
                                   </p>
                                 </div>
                               </div>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  onRemoveSlot && onRemoveSlot(slot)
+                                }
+                                aria-label="Remove selected time"
+                                title="Remove"
+                                className="h-7 w-7 rounded-full flex items-center justify-center text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           ))}
                           {selectedSlot && selectedSlots.length === 0 && (
-                            <div className="p-3 rounded-lg border-2 border-[hsl(var(--golf-green))] bg-[hsl(var(--golf-green))]/5">
-                              <div className="flex items-center gap-2">
-                                <div className="p-1.5 bg-[hsl(var(--golf-green))] rounded-md text-white">
-                                  <CalendarIcon className="w-4 h-4" />
-                                </div>
-                                <div>
-                                  <p className="font-bold text-gray-900 text-sm">
-                                    {format(
-                                      normalizeFromUTC(selectedSlot.date),
-                                      "EEE, MMM d",
-                                    )}
-                                  </p>
-                                  <p className="font-medium text-[hsl(var(--golf-green))] text-xs">
-                                    {formatTime12(selectedSlot.startTime)} –{" "}
-                                    {formatTime12(selectedSlot.endTime)}
-                                  </p>
-                                </div>
+                            <div className="p-2.5 rounded-lg border border-[hsl(var(--golf-green))]/30 bg-white flex items-center gap-2.5">
+                              <div className="w-7 h-7 bg-[hsl(var(--golf-green))]/10 text-[hsl(var(--golf-green))] rounded-md flex items-center justify-center shrink-0">
+                                <CalendarIcon className="w-3.5 h-3.5" />
+                              </div>
+                              <div>
+                                <p className="font-semibold text-gray-900 text-xs">
+                                  {format(
+                                    normalizeFromUTC(selectedSlot.date),
+                                    "EEE, MMM d",
+                                  )}
+                                </p>
+                                <p className="font-medium text-[hsl(var(--golf-green))] text-xs">
+                                  {formatTime12(selectedSlot.startTime)} –{" "}
+                                  {formatTime12(selectedSlot.endTime)}
+                                </p>
                               </div>
                             </div>
                           )}
@@ -725,15 +960,68 @@ export function PrivateInstructionCalendar({
               </Accordion>
             </div>
 
-            <div className="p-4 md:p-6 border-t bg-gray-50">
-              <Button
-                className="w-full h-10 md:h-12 text-sm md:text-base font-bold bg-[hsl(var(--golf-orange))] hover:bg-[hsl(var(--golf-orange))]/90 text-white shadow-lg shadow-orange-500/20"
-                disabled={!isComplete}
-                onClick={() => onOpenChange(false)}
-              >
-                Confirm Selection (
-                {selectedSlots.length || (selectedSlot ? 1 : 0)})
-              </Button>
+            <div className="shrink-0 p-3.5 sm:p-4 md:p-5 border-t border-gray-100 bg-white">
+              {!isComplete && !showAddedSuccess && footerBlockReason && (
+                <p className="md:hidden text-[11px] text-center text-gray-500 mb-2">
+                  {footerBlockReason}
+                </p>
+              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <DisabledActionTooltip reason={footerBlockReason}>
+                  <button
+                    type="button"
+                    disabled={actionsDisabled}
+                    onClick={() => void onAddToCart?.()}
+                    aria-busy={isAddingToCart}
+                    className={`${getAddToCartButtonClass(actionsDisabled)} ${
+                      footerBlockReason ? "pointer-events-none" : ""
+                    }`}
+                  >
+                    {isAddingToCart ? (
+                      <>
+                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin shrink-0" />
+                        Adding...
+                      </>
+                    ) : (
+                      "Add to Cart"
+                    )}
+                  </button>
+                </DisabledActionTooltip>
+                <DisabledActionTooltip reason={footerBlockReason}>
+                  <button
+                    type="button"
+                    disabled={actionsDisabled}
+                    onClick={() => void onBuyNow?.()}
+                    aria-busy={isBuyNowLoading}
+                    className={`${getBuyNowButtonClass(actionsDisabled)} ${
+                      footerBlockReason ? "pointer-events-none" : ""
+                    }`}
+                  >
+                    {isBuyNowLoading ? (
+                      <>
+                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin shrink-0" />
+                        Redirecting...
+                      </>
+                    ) : (
+                      "Buy Now"
+                    )}
+                  </button>
+                </DisabledActionTooltip>
+              </div>
+              {showAddedSuccess && (
+                <div className="mt-2.5 flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  <span>Added to cart</span>
+                  <span className="text-gray-300">·</span>
+                  <Link
+                    href="/cart"
+                    onClick={() => onOpenChange(false)}
+                    className="underline underline-offset-2 hover:text-green-800"
+                  >
+                    View cart
+                  </Link>
+                </div>
+              )}
             </div>
           </div>
         </div>

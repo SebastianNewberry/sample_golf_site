@@ -20,12 +20,12 @@ import { Button } from "@/components/ui/button";
 
 // Zod schema matching the server action schema
 const contactFormSchema = z.object({
-  firstName: z.string().min(1, "First name is required"),
-  lastName: z.string().min(1, "Last name is required"),
+  firstName: z.string().trim().min(1, "First name is required"),
+  lastName: z.string().trim().min(1, "Last name is required"),
   phoneNumber: usPhoneNumberSchema,
-  email: z.email("Invalid email address"),
-  subject: z.string().min(1, "Subject is required"),
-  message: z.string().min(1, "Message is required"),
+  email: z.string().trim().email("Invalid email address"),
+  subject: z.string().trim().min(1, "Subject is required"),
+  message: z.string().trim().min(1, "Message is required"),
 });
 
 type ContactFormValues = z.infer<typeof contactFormSchema>;

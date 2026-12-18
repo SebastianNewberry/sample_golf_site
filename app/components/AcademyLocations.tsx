@@ -45,6 +45,7 @@ export default function AcademyLocations() {
               {/* Map */}
               <div className="h-64 md:h-80">
                 <iframe
+                  title={`${location.name} (${location.season}) location map`}
                   src={location.mapUrl}
                   width="100%"
                   height="100%"

@@ -1,4 +1,5 @@
-import type { Program, ProgramSession } from "@/db/schema";
+import type { Program } from "@/db/schema";
+import type { ProgramSession } from "@/lib/program-types";
 
 export type ProgramCatalogSession = ProgramSession & {
   enrollmentCount: number;

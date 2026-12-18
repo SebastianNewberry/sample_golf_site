@@ -12,6 +12,14 @@ export async function getPromoCodeByCode(code: string) {
   return result[0] || null;
 }
 
+export async function getPromoCodeById(id: string) {
+  const result = await db
+    .select()
+    .from(promoCode)
+    .where(eq(promoCode.id, id));
+  return result[0] || null;
+}
+
 export async function incrementPromoCodeUses(id: string) {
   const [updated] = await db
     .update(promoCode)
@@ -42,6 +50,8 @@ export async function recordPromoCodeRedemption(
     customerName?: string;
     discountAmount: string;
     strictMaxUses?: boolean;
+    expectedDiscountType?: string;
+    expectedDiscountValue?: number;
   },
   outerTx?: DbTransaction,
 ) {
@@ -65,7 +75,7 @@ export async function recordPromoCodeRedemption(
       .for("update");
 
     if (!codeRow) {
-      throw new Error(`Promo code ${params.promoCodeId} not found`);
+      throw new Error("The applied promo code is no longer available.");
     }
 
     if (params.strictMaxUses) {
@@ -81,6 +91,23 @@ export async function recordPromoCodeRedemption(
       }
       if (codeRow.maxUses !== null && codeRow.currentUses >= codeRow.maxUses) {
         throw new Error("Promo code has reached its maximum number of uses");
+      }
+      if (
+        params.expectedDiscountType !== undefined &&
+        codeRow.discountType !== params.expectedDiscountType
+      ) {
+        throw new Error(
+          "Promo code discount type was updated. Please review your order total.",
+        );
+      }
+      if (
+        params.expectedDiscountValue !== undefined &&
+        Math.abs(parseFloat(codeRow.discountValue) - params.expectedDiscountValue) >=
+          0.005
+      ) {
+        throw new Error(
+          "Promo code value was updated. Please review your order total.",
+        );
       }
     }
 

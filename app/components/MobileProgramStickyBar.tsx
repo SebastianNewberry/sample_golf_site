@@ -10,6 +10,7 @@ interface MobileProgramStickyBarProps {
   sublabel?: string;
   ctaLabel: string;
   enabled?: boolean;
+  showBeforeScroll?: boolean;
 }
 
 export function MobileProgramStickyBar({
@@ -18,6 +19,7 @@ export function MobileProgramStickyBar({
   sublabel,
   ctaLabel,
   enabled = true,
+  showBeforeScroll = false,
 }: MobileProgramStickyBarProps) {
   const [hasScrolled, setHasScrolled] = useState(false);
   const [targetInView, setTargetInView] = useState(false);
@@ -73,7 +75,8 @@ export function MobileProgramStickyBar({
     return () => observer.disconnect();
   }, [enabled]);
 
-  const isVisible = enabled && hasScrolled && !targetInView && !footerInView;
+  const isVisible =
+    enabled && (hasScrolled || showBeforeScroll) && !targetInView && !footerInView;
 
   const handleJump = () => {
     targetRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });

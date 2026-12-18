@@ -22,13 +22,17 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Loader2, AlertCircle, Lock, ArrowLeft } from "lucide-react";
-import { validateCartAvailability } from "@/app/actions/validation";
+import { validateCheckoutSessionBeforeCharge } from "@/app/actions/validation";
 import { useCart } from "@/app/components/cart/CartContext";
 
 interface EmbeddedPaymentFormProps {
   clientSecret: string;
+  checkoutId: string;
   totalAmount: number;
   onBack: () => void;
+  onBeforeDiscountReset?: () => void;
+  onStep2LockChange?: (locked: boolean) => void;
+  onProcessingChange?: (processing: boolean) => void;
 }
 
 /** Stripe may include `error` on change events at runtime; types are not always up to date. */
@@ -43,16 +47,23 @@ function getPaymentElementErrorMessage(
 
 export function EmbeddedPaymentForm({
   clientSecret,
+  checkoutId,
   totalAmount,
   onBack,
+  onBeforeDiscountReset,
+  onStep2LockChange,
+  onProcessingChange,
 }: EmbeddedPaymentFormProps) {
   const stripe = useStripe();
   const elements = useElements();
-  const { items } = useCart();
+  const { refreshCart } = useCart();
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [itemErrors, setItemErrors] = useState<string[]>([]);
-  const [isAvailabilityError, setIsAvailabilityError] = useState(false);
+  const [conflictType, setConflictType] = useState<
+    "availability" | "cart_changed" | "price_changed" | "discount" | null
+  >(null);
+  const [isStaleIntent, setIsStaleIntent] = useState(false);
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPaymentComplete, setIsPaymentComplete] = useState(false);
@@ -75,31 +86,56 @@ export function EmbeddedPaymentForm({
       return;
     }
 
+    // Lock Step 2 immediately so a focus-triggered refreshCart() (e.g. clicking out of
+    // Stripe's cross-origin iframe or closing a 3DS popup) or header/stepper click
+    // can NEVER unmount <Elements> mid-charge.
+    onStep2LockChange?.(true);
+    onProcessingChange?.(true);
     setIsProcessing(true);
     setErrorMessage(null);
     setItemErrors([]);
-    setIsAvailabilityError(false);
+    setConflictType(null);
     setShowErrorModal(false);
 
     // 1. Submit elements (validation)
-    const { error: submitError } = await elements.submit();
-    if (submitError) {
-      setErrorMessage(submitError.message || "An unexpected error occurred.");
+    try {
+      const { error: submitError } = await elements.submit();
+      if (submitError) {
+        setErrorMessage(submitError.message || "An unexpected error occurred.");
+        setShowErrorModal(true);
+        setIsProcessing(false);
+        onProcessingChange?.(false);
+        onStep2LockChange?.(false);
+        return;
+      }
+    } catch (err) {
+      console.error("Stripe elements.submit() error:", err);
+      setErrorMessage(
+        "Unable to validate your payment details right now. Please try again.",
+      );
       setShowErrorModal(true);
       setIsProcessing(false);
+      onProcessingChange?.(false);
+      onStep2LockChange?.(false);
       return;
     }
 
-    // 2. Final Availability Check (Optimistic Concurrency)
-    // Re-validate against live server DB cart right before charging the card
+    // 2. Final Pre-Charge Check (Optimistic Concurrency + Cart/Price/Discount Parity)
+    // Validates the exact checkout_session being paid against the live DB cart,
+    // current availability, current prices, and promo/gift card balance before charging.
     try {
-      const validation = await validateCartAvailability(items);
+      const validation = await validateCheckoutSessionBeforeCharge(checkoutId);
       if (!validation.valid) {
-        const detailedErrors =
-          validation.itemErrors?.map((itemErr) => itemErr.message) ??
-          (validation.errors ? Object.values(validation.errors) : []);
+        const detailedErrors = validation.itemErrors ?? [];
+        const cType = validation.conflictType ?? "availability";
+        // Keep Step 2 locked so EmbeddedPaymentForm stays mounted to show its conflict modal
+        onBeforeDiscountReset?.();
         setItemErrors(detailedErrors);
-        setIsAvailabilityError(true);
+        setConflictType(cType);
+        setIsStaleIntent(true);
+        // Sync live discounts & cart from DB so only the invalidated/changed code(s)
+        // are updated or removed while still-valid promos and gift cards stay applied.
+        await refreshCart();
         setErrorMessage(
           detailedErrors.length === 1
             ? detailedErrors[0]
@@ -108,6 +144,7 @@ export function EmbeddedPaymentForm({
         );
         setShowErrorModal(true);
         setIsProcessing(false);
+        onProcessingChange?.(false);
         return;
       }
     } catch (err) {
@@ -117,30 +154,47 @@ export function EmbeddedPaymentForm({
       );
       setShowErrorModal(true);
       setIsProcessing(false);
+      onProcessingChange?.(false);
+      onStep2LockChange?.(false);
       return;
     }
 
     // 3. Confirm Payment
-    const { error } = await stripe.confirmPayment({
-      elements,
-      clientSecret,
-      confirmParams: {
-        return_url: `${window.location.origin}/checkout?success=true`,
-      },
-    });
+    try {
+      const { error } = await stripe.confirmPayment({
+        elements,
+        clientSecret,
+        confirmParams: {
+          return_url: `${window.location.origin}/checkout?success=true`,
+        },
+      });
 
-    if (error) {
-      setErrorMessage(error.message || "Payment failed.");
+      if (error) {
+        setErrorMessage(error.message || "Payment failed.");
+        setShowErrorModal(true);
+        setIsProcessing(false);
+        onProcessingChange?.(false);
+        onStep2LockChange?.(false);
+      }
+    } catch (err) {
+      console.error("Stripe confirmPayment error:", err);
+      setErrorMessage(
+        "Unable to complete payment right now. Please check your connection and try again.",
+      );
       setShowErrorModal(true);
       setIsProcessing(false);
-    } else {
-      // The UI will likely redirect before this runs, but just in case
+      onProcessingChange?.(false);
+      onStep2LockChange?.(false);
     }
   };
 
-  const submitDisabled = !stripe || isProcessing || !isPaymentComplete;
+  const submitDisabled =
+    !stripe || isProcessing || !isPaymentComplete || isStaleIntent;
 
   const completeOrderDisabledHint = (): string => {
+    if (isStaleIntent) {
+      return "Your cart, price, or slot availability changed. Return to your cart or go back to refresh your order.";
+    }
     if (isProcessing) {
       return "Your payment is being processed. Please wait.";
     }
@@ -154,11 +208,64 @@ export function EmbeddedPaymentForm({
   };
 
   const completeOrderButtonClass =
-    "flex-1 bg-green-600 enabled:hover:bg-green-700 text-white transition-all";
+    "h-9 sm:h-10 rounded-lg w-full sm:w-auto px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed";
 
   return (
     <>
       <form onSubmit={handleSubmit} className="space-y-6">
+        {errorMessage && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800 space-y-2"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="font-semibold text-red-900">
+                  {conflictType === "availability"
+                    ? "Item No Longer Available"
+                    : conflictType === "cart_changed"
+                      ? "Cart Updated"
+                      : conflictType === "price_changed"
+                        ? "Price Updated"
+                        : conflictType === "discount"
+                          ? "Discount No Longer Valid"
+                          : "Payment Issue"}
+                </p>
+                <p>{errorMessage}</p>
+                {itemErrors.length > 1 && (
+                  <ul className="list-disc pl-5 space-y-0.5">
+                    {itemErrors.map((err, idx) => (
+                      <li key={idx}>{err}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+            {isStaleIntent && (
+              <div className="flex flex-wrap gap-2 pt-1 pl-7">
+                <Link
+                  href="/cart?validate=true"
+                  className="inline-flex h-9 items-center justify-center rounded-md bg-orange-500 px-3 text-xs font-semibold text-white hover:bg-orange-600"
+                >
+                  Return to Cart to Fix
+                </Link>
+                {(conflictType === "price_changed" ||
+                  conflictType === "discount") && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={onBack}
+                    className="h-9 text-xs border-red-300 text-red-800 enabled:hover:bg-red-100 enabled:hover:text-red-900"
+                  >
+                    Go Back &amp; Refresh Total
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <div className="bg-white p-3 sm:p-6 rounded-lg border border-gray-200 shadow-sm">
           <h3 className="text-base sm:text-lg font-semibold mb-3 sm:mb-4 flex items-center gap-2">
             <Lock className="w-4 h-4 text-green-600" />
@@ -167,34 +274,36 @@ export function EmbeddedPaymentForm({
           <PaymentElement onChange={handlePaymentChange} />
         </div>
 
-        <div className="flex flex-col-reverse sm:flex-row gap-4">
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 pt-4 border-t border-gray-100">
           <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={onBack}
             disabled={isProcessing}
-            variant="outline"
-            className="flex-1 border-green-600 text-green-700 enabled:hover:bg-green-50 enabled:hover:text-green-800"
+            className="h-9 sm:h-10 rounded-lg shrink-0 px-3 sm:px-4 text-sm font-medium border border-gray-300 text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900 cursor-pointer"
           >
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back To Registration
+            <ArrowLeft className="mr-1.5 h-4 w-4 shrink-0" />
+            Back to Registration
           </Button>
-          <div className="flex min-w-0 flex-1">
+          <div className="flex min-w-0 sm:flex-initial">
             <TooltipProvider delayDuration={200}>
               {submitDisabled ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <span
                       tabIndex={0}
-                      className="flex min-w-0 w-full cursor-not-allowed rounded-md outline-none focus-visible:ring-2 focus-visible:ring-green-600 focus-visible:ring-offset-2"
+                      className="flex min-w-0 w-full sm:w-auto cursor-not-allowed rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-green-600 focus-visible:ring-offset-2"
                     >
                       <Button
                         type="submit"
+                        size="sm"
                         disabled
-                        className={`${completeOrderButtonClass} pointer-events-none w-full flex-1 cursor-not-allowed`}
+                        className={`${completeOrderButtonClass} pointer-events-none cursor-not-allowed`}
                       >
                         {isProcessing ? (
                           <>
-                            <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                             Processing...
                           </>
                         ) : (
@@ -212,7 +321,11 @@ export function EmbeddedPaymentForm({
                   </TooltipContent>
                 </Tooltip>
               ) : (
-                <Button type="submit" className={completeOrderButtonClass}>
+                <Button
+                  type="submit"
+                  size="sm"
+                  className={completeOrderButtonClass}
+                >
                   Complete Order
                 </Button>
               )}
@@ -239,16 +352,22 @@ export function EmbeddedPaymentForm({
               </div>
               <div className="min-w-0 flex-1 space-y-2 text-left">
                 <DialogTitle className="text-xl font-bold tracking-tight text-gray-900">
-                  {isAvailabilityError
+                  {conflictType === "availability"
                     ? "Item No Longer Available"
-                    : "Payment Failed"}
+                    : conflictType === "cart_changed"
+                      ? "Cart Updated"
+                      : conflictType === "price_changed"
+                        ? "Price Updated"
+                        : conflictType === "discount"
+                          ? "Discount No Longer Valid"
+                          : "Payment Failed"}
                 </DialogTitle>
                 <DialogDescription className="text-sm leading-relaxed text-gray-600">
-                  {isAvailabilityError && itemErrors.length > 1
+                  {conflictType === "availability" && itemErrors.length > 1
                     ? "One or more items in your cart were just booked or are no longer available:"
                     : errorMessage}
                 </DialogDescription>
-                {isAvailabilityError && itemErrors.length > 1 && (
+                {conflictType === "availability" && itemErrors.length > 1 && (
                   <ul className="list-disc pl-5 pt-1 space-y-1 text-sm text-red-700">
                     {itemErrors.map((err, idx) => (
                       <li key={idx}>{err}</li>
@@ -259,7 +378,7 @@ export function EmbeddedPaymentForm({
             </div>
           </div>
           <div className="flex flex-col gap-3 border-t border-gray-100/80 bg-gray-50/60 p-6">
-            {isAvailabilityError ? (
+            {conflictType !== null ? (
               <Link
                 href="/cart?validate=true"
                 className="inline-flex h-12 w-full items-center justify-center rounded-md bg-orange-500 text-base font-semibold text-white shadow-md transition-colors hover:bg-orange-600"

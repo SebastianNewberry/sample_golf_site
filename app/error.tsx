@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useTransition } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import logo from "@/public/logo.webp";
-import { Home } from "lucide-react";
 
 interface ErrorProps {
   error: Error & { digest?: string };
@@ -13,55 +15,80 @@ interface ErrorProps {
 }
 
 export default function Error({ error, reset }: ErrorProps) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+
   useEffect(() => {
-    // Log the error to an error reporting service
     console.error("Unhandled runtime error:", error);
   }, [error]);
 
+  const handleRetry = () => {
+    startTransition(() => {
+      router.refresh();
+      reset();
+    });
+  };
+
   return (
-    <div className="min-h-screen flex flex-col items-center justify-start pt-16 sm:pt-24 bg-gradient-to-br from-green-50 to-white relative overflow-hidden">
-      {/* Background Image with Overlay */}
-      <div className="absolute inset-0 opacity-10">
+    <div className="min-h-[calc(100svh-5.5rem)] flex flex-col items-center justify-center px-4 py-12 sm:py-16 bg-gradient-to-b from-green-50/60 via-white to-gray-50 relative overflow-hidden">
+      {/* Subtle Background Image */}
+      <div className="absolute inset-0 opacity-[0.06] pointer-events-none">
         <Image
           src="/hero.webp"
-          alt="Golf Course Background"
+          alt=""
           fill
+          sizes="100vw"
           className="object-cover"
           priority
         />
       </div>
 
-      {/* Content */}
-      <div className="relative z-10 text-center px-4 max-w-2xl mx-auto">
-        {/* Logo */}
-        <div className="flex justify-center mb-10">
-          <Image src={logo} alt="Toski Golf Academy" />
-        </div>
+      {/* Centered Card */}
+      <Card className="relative z-10 w-full max-w-md overflow-hidden bg-white/95 backdrop-blur-sm border border-gray-200/80 shadow-lg rounded-2xl">
+        <div className="p-6 sm:p-8 text-center">
+          <div className="flex justify-center mb-5">
+            <Image
+              src={logo}
+              alt="Toski Golf Academy"
+              className="h-10 sm:h-11 w-auto object-contain"
+              priority
+            />
+          </div>
 
-        {/* Error Header */}
-        <div className="mb-10">
-          <h2 className="text-4xl font-bold text-gray-800 mb-4">
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-900 mb-3">
             Something Went Wrong
-          </h2>
-          <p className="text-gray-600 text-lg">
-            We apologize for the inconvenience. An unexpected error occurred while loading this page.
-          </p>
-        </div>
+          </h1>
 
-        {/* Action Buttons */}
-        <div className="flex justify-center items-center">
-          <Button
-            asChild
-            variant="outline"
-            className="w-full sm:w-auto border-2 border-[hsl(var(--golf-orange))] text-[hsl(var(--golf-orange))] hover:bg-[hsl(var(--golf-orange))]/10 px-8 py-6 text-lg shadow-sm transition-all duration-300 hover:scale-102 flex items-center gap-2"
-          >
-            <Link href="/">
-              <Home className="w-5 h-5" />
-              Return to Home
-            </Link>
-          </Button>
+          <p className="text-sm sm:text-base text-gray-600 leading-relaxed mb-6">
+            We apologize for the inconvenience. An unexpected error occurred
+            while loading this page.
+          </p>
+
+          <div className="flex flex-col sm:flex-row gap-2.5 justify-center items-center">
+            <Button
+              type="button"
+              size="sm"
+              disabled={isPending}
+              onClick={handleRetry}
+              className="w-full sm:w-auto h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white shadow-sm cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4 mr-1.5" />
+              {isPending ? "Retrying..." : "Try Again"}
+            </Button>
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="w-full sm:w-auto h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+            >
+              <Link href="/">
+                <ArrowLeft className="w-4 h-4 mr-1.5" />
+                Return to Home
+              </Link>
+            </Button>
+          </div>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

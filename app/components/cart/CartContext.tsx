@@ -16,7 +16,56 @@ import {
   updateCartItem,
   emptyCart,
 } from "@/app/actions/cart";
-import { cartItemLineTotal, parseCartMetadata } from "@/lib/pricing-options";
+import { refreshAppliedDiscounts } from "@/app/actions/gift-cards";
+import { cartItemLineTotal } from "@/lib/pricing-options";
+
+export const MAX_GIFT_CARDS = 5;
+const DISCOUNTS_STORAGE_KEY = "cart_applied_discounts";
+
+function isValidAppliedDiscount(
+  value: unknown,
+  expectedType: AppliedDiscount["type"],
+): value is AppliedDiscount {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return (
+    v.type === expectedType &&
+    typeof v.discountId === "string" &&
+    typeof v.code === "string" &&
+    typeof v.discountType === "string" &&
+    typeof v.discountValue === "number" &&
+    Number.isFinite(v.discountValue) &&
+    (v.balance === undefined ||
+      (typeof v.balance === "number" && Number.isFinite(v.balance)))
+  );
+}
+
+function parseStoredDiscounts(raw: string | null): {
+  appliedPromo: AppliedDiscount | null;
+  appliedGiftCards: AppliedDiscount[];
+} {
+  if (!raw) return { appliedPromo: null, appliedGiftCards: [] };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") {
+      return { appliedPromo: null, appliedGiftCards: [] };
+    }
+    const obj = parsed as Record<string, unknown>;
+    const appliedPromo = isValidAppliedDiscount(obj.appliedPromo, "promo")
+      ? obj.appliedPromo
+      : null;
+    const appliedGiftCards = Array.isArray(obj.appliedGiftCards)
+      ? obj.appliedGiftCards
+          .filter((item): item is AppliedDiscount =>
+            isValidAppliedDiscount(item, "gift_card"),
+          )
+          .slice(0, MAX_GIFT_CARDS)
+      : [];
+    return { appliedPromo, appliedGiftCards };
+  } catch {
+    return { appliedPromo: null, appliedGiftCards: [] };
+  }
+}
 
 export interface AppliedDiscount {
   type: "gift_card" | "promo";
@@ -25,6 +74,11 @@ export interface AppliedDiscount {
   discountType: string;
   discountValue: number;
   balance?: number;
+}
+
+export interface GiftCardAllocation {
+  card: AppliedDiscount;
+  amount: number;
 }
 
 interface CartItem {
@@ -69,10 +123,15 @@ interface CartContextType {
   itemCount: number;
   total: number;
   taxAmount: number;
+  taxInclusive: boolean;
+  /** Promo + gift card together */
   discountAmount: number;
+  promoDiscountAmount: number;
+  giftCardAmount: number;
   finalTotal: number;
   isLoading: boolean;
   isAddingToCart: boolean;
+  isMutating: boolean;
   cartAnimationTrigger: number;
   addItem: (data: {
     programId: string;
@@ -88,25 +147,408 @@ interface CartContextType {
     quantity: number,
   ) => Promise<{ success: boolean; error?: string }>;
   clearCart: () => Promise<void>;
-  refreshCart: () => Promise<void>;
-  appliedDiscount: AppliedDiscount | null;
-  setAppliedDiscount: React.Dispatch<React.SetStateAction<AppliedDiscount | null>>;
+  refreshCart: (options?: {
+    skipDiscountSync?: boolean;
+  }) => Promise<{ discountsChanged: boolean; hadPriceUpdates: boolean }>;
+  syncDiscounts: () => Promise<boolean>;
+  /** One promo code and up to MAX_GIFT_CARDS gift cards (exhausted in typed-in order) */
+  appliedPromo: AppliedDiscount | null;
+  appliedGiftCard: AppliedDiscount | null;
+  appliedGiftCards: AppliedDiscount[];
+  giftCardAllocations: GiftCardAllocation[];
+  /** Apply a validated code (replaces promo; appends gift card in typed-in order) */
+  applyDiscount: (discount: AppliedDiscount) => void;
+  removeDiscount: (type: AppliedDiscount["type"], discountId?: string) => void;
+  clearDiscounts: () => void;
+  syncDiscountValues: (updates: {
+    promo?: {
+      id: string;
+      code?: string;
+      discountType: string;
+      discountValue: number;
+    };
+    giftCards?: Array<{ id: string; liveBalance: number }>;
+  }) => void;
 }
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
-export function CartProvider({ children }: { children: React.ReactNode }) {
+export function CartProvider({
+  children,
+  taxInclusive = false,
+}: {
+  children: React.ReactNode;
+  taxInclusive?: boolean;
+}) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isAddingToCart, setIsAddingToCart] = useState(false);
+  const [pendingMutations, setPendingMutations] = useState(0);
   const [cartAnimationTrigger, setCartAnimationTrigger] = useState(0);
-  const [appliedDiscount, setAppliedDiscount] = useState<AppliedDiscount | null>(null);
+  const [appliedPromo, setAppliedPromo] = useState<AppliedDiscount | null>(null);
+  const [appliedGiftCards, setAppliedGiftCards] = useState<AppliedDiscount[]>([]);
+  const appliedGiftCard = appliedGiftCards[0] ?? null;
+  const [discountsHydrated, setDiscountsHydrated] = useState(false);
+  const [hasLoadedCartSuccessfully, setHasLoadedCartSuccessfully] =
+    useState(false);
 
-  // Monotonic mutation version + per-item write serialization prevent stale
-  // refreshCart() responses from flashing older quantities back onto the UI.
+  const appliedPromoRef = useRef<AppliedDiscount | null>(null);
+  appliedPromoRef.current = appliedPromo;
+  const appliedGiftCardsRef = useRef<AppliedDiscount[]>([]);
+  appliedGiftCardsRef.current = appliedGiftCards;
+  // Monotonic discount version prevents slow out-of-order syncDiscountsFromDb() responses
+  // from overwriting fresher values applied by syncDiscountValues / storage / user edits.
+  const discountSyncVersionRef = useRef(0);
+
+  const syncDiscountsFromStorage = useCallback((raw: string | null) => {
+    discountSyncVersionRef.current += 1;
+    const next = parseStoredDiscounts(raw);
+    appliedPromoRef.current = next.appliedPromo;
+    appliedGiftCardsRef.current = next.appliedGiftCards;
+    setAppliedPromo((prev) =>
+      JSON.stringify(prev) === JSON.stringify(next.appliedPromo)
+        ? prev
+        : next.appliedPromo,
+    );
+    setAppliedGiftCards((prev) =>
+      JSON.stringify(prev) === JSON.stringify(next.appliedGiftCards)
+        ? prev
+        : next.appliedGiftCards,
+    );
+    return next;
+  }, []);
+
+  const syncDiscountsFromDb = useCallback(
+    async (
+      promoOverride?: AppliedDiscount | null,
+      giftCardsOverride?: AppliedDiscount[],
+    ): Promise<boolean> => {
+      const currentPromo =
+        promoOverride !== undefined ? promoOverride : appliedPromoRef.current;
+      const currentGiftCards =
+        giftCardsOverride !== undefined
+          ? giftCardsOverride
+          : appliedGiftCardsRef.current;
+
+      if (!currentPromo && currentGiftCards.length === 0) return false;
+
+      const startDiscountVersion = ++discountSyncVersionRef.current;
+
+      try {
+        const live = await refreshAppliedDiscounts({
+          promoId: currentPromo?.discountId ?? null,
+          giftCardIds: currentGiftCards.map((g) => g.discountId),
+        });
+
+        // Discard stale response if any newer discount sync/edit/storage event occurred mid-flight
+        if (discountSyncVersionRef.current !== startDiscountVersion) {
+          return false;
+        }
+
+        let changed = false;
+
+        // Re-check live refs AFTER await so manual removal or clearDiscounts mid-flight
+        // is never overwritten by a stale response.
+        const latestPromo = appliedPromoRef.current;
+        if (
+          live.promo &&
+          latestPromo &&
+          live.promo.id === latestPromo.discountId
+        ) {
+          if (!live.promo.valid) {
+            changed = true;
+            appliedPromoRef.current = null;
+            setAppliedPromo((prev) =>
+              prev && prev.discountId === live.promo!.id ? null : prev,
+            );
+          } else if (
+            live.promo.discountType &&
+            typeof live.promo.discountValue === "number" &&
+            (live.promo.discountType !== latestPromo.discountType ||
+              Math.abs(live.promo.discountValue - latestPromo.discountValue) >=
+                0.005 ||
+              (typeof live.promo.code === "string" &&
+                live.promo.code.length > 0 &&
+                live.promo.code.toUpperCase() !==
+                  latestPromo.code.toUpperCase()))
+          ) {
+            const nextType = live.promo.discountType;
+            const nextVal = live.promo.discountValue;
+            const nextCode =
+              typeof live.promo.code === "string" && live.promo.code.length > 0
+                ? live.promo.code.toUpperCase()
+                : latestPromo.code;
+            const valueOrTypeChanged =
+              nextType !== latestPromo.discountType ||
+              Math.abs(nextVal - latestPromo.discountValue) >= 0.005;
+            if (valueOrTypeChanged) {
+              changed = true;
+            }
+            appliedPromoRef.current = {
+              ...latestPromo,
+              code: nextCode,
+              discountType: nextType,
+              discountValue: nextVal,
+            };
+            setAppliedPromo((prev) =>
+              prev && prev.discountId === live.promo!.id
+                ? {
+                    ...prev,
+                    code: nextCode,
+                    discountType: nextType,
+                    discountValue: nextVal,
+                  }
+                : prev,
+            );
+          }
+        }
+
+        const latestGiftCards = appliedGiftCardsRef.current;
+        if (live.giftCards.length > 0 && latestGiftCards.length > 0) {
+          const liveById = new Map(live.giftCards.map((g) => [g.id, g]));
+
+          const nextGiftCards: AppliedDiscount[] = [];
+          let giftCardsChanged = false;
+          for (const card of latestGiftCards) {
+            const entry = liveById.get(card.discountId);
+            if (!entry) {
+              nextGiftCards.push(card);
+              continue;
+            }
+            if (!entry.valid) {
+              giftCardsChanged = true;
+              continue;
+            }
+            if (
+              Math.abs(card.discountValue - entry.liveBalance) >= 0.005 ||
+              (card.balance !== undefined &&
+                Math.abs(card.balance - entry.liveBalance) >= 0.005)
+            ) {
+              giftCardsChanged = true;
+              nextGiftCards.push({
+                ...card,
+                discountValue: entry.liveBalance,
+                balance: entry.liveBalance,
+              });
+            } else {
+              nextGiftCards.push(card);
+            }
+          }
+          if (giftCardsChanged) {
+            changed = true;
+            appliedGiftCardsRef.current = nextGiftCards;
+            setAppliedGiftCards(nextGiftCards);
+          }
+        }
+
+        return changed;
+      } catch (error) {
+        console.error("Error syncing applied discounts:", error);
+        return false;
+      }
+    },
+    [],
+  );
+
+  // Hydrate persisted promo code & gift cards on mount and sync across tabs
+  // (Live DB discount syncing runs through refreshCart() only when the cart is non-empty,
+  // avoiding duplicate mount requests and ghost banners on /checkout?success=true.)
+  useEffect(() => {
+    try {
+      syncDiscountsFromStorage(localStorage.getItem(DISCOUNTS_STORAGE_KEY));
+    } catch {
+      // Ignore storage errors (e.g. private browsing restrictions)
+    }
+    setDiscountsHydrated(true);
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === DISCOUNTS_STORAGE_KEY || e.key === null) {
+        syncDiscountsFromStorage(e.newValue);
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [syncDiscountsFromStorage]);
+
+  // Persist promo code & gift cards whenever they change in this tab
+  useEffect(() => {
+    if (!discountsHydrated) return;
+    try {
+      const hasAny = appliedPromo !== null || appliedGiftCards.length > 0;
+      const currentRaw = localStorage.getItem(DISCOUNTS_STORAGE_KEY);
+      if (!hasAny) {
+        if (currentRaw !== null) {
+          localStorage.removeItem(DISCOUNTS_STORAGE_KEY);
+        }
+        return;
+      }
+      const nextRaw = JSON.stringify({ appliedPromo, appliedGiftCards });
+      if (currentRaw !== nextRaw) {
+        localStorage.setItem(DISCOUNTS_STORAGE_KEY, nextRaw);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [discountsHydrated, appliedPromo, appliedGiftCards]);
+
+  const applyDiscount = useCallback((discount: AppliedDiscount) => {
+    discountSyncVersionRef.current += 1;
+    if (discount.type === "promo") {
+      appliedPromoRef.current = discount;
+      setAppliedPromo(discount);
+      return;
+    }
+    const prev = appliedGiftCardsRef.current;
+    if (prev.length >= MAX_GIFT_CARDS) return;
+    const normalizedCode = discount.code.replace(/-/g, "").toUpperCase();
+    if (
+      prev.some(
+        (existing) =>
+          existing.discountId === discount.discountId ||
+          existing.code.replace(/-/g, "").toUpperCase() === normalizedCode,
+      )
+    ) {
+      return;
+    }
+    const next = [...prev, discount];
+    appliedGiftCardsRef.current = next;
+    setAppliedGiftCards(next);
+  }, []);
+
+  const removeDiscount = useCallback(
+    (type: AppliedDiscount["type"], discountId?: string) => {
+      discountSyncVersionRef.current += 1;
+      if (type === "promo") {
+        appliedPromoRef.current = null;
+        setAppliedPromo(null);
+      } else if (discountId) {
+        const next = appliedGiftCardsRef.current.filter(
+          (g) => g.discountId !== discountId,
+        );
+        appliedGiftCardsRef.current = next;
+        setAppliedGiftCards(next);
+      } else {
+        appliedGiftCardsRef.current = [];
+        setAppliedGiftCards([]);
+      }
+    },
+    [],
+  );
+
+  const clearDiscounts = useCallback(() => {
+    discountSyncVersionRef.current += 1;
+    appliedPromoRef.current = null;
+    appliedGiftCardsRef.current = [];
+    setAppliedPromo(null);
+    setAppliedGiftCards([]);
+  }, []);
+
+  const syncDiscountValues = useCallback(
+    (updates: {
+      promo?: {
+        id: string;
+        code?: string;
+        discountType: string;
+        discountValue: number;
+      };
+      giftCards?: Array<{ id: string; liveBalance: number }>;
+    }) => {
+      discountSyncVersionRef.current += 1;
+      if (updates.promo) {
+        const nextPromo = updates.promo;
+        const prev = appliedPromoRef.current;
+        const nextCode =
+          typeof nextPromo.code === "string" && nextPromo.code.trim().length > 0
+            ? nextPromo.code.trim().toUpperCase()
+            : prev?.code;
+        if (
+          prev &&
+          prev.discountId === nextPromo.id &&
+          (prev.discountType !== nextPromo.discountType ||
+            Math.abs(prev.discountValue - nextPromo.discountValue) >= 0.005 ||
+            (nextCode !== undefined &&
+              nextCode !== prev.code.toUpperCase()))
+        ) {
+          const updated = {
+            ...prev,
+            code: nextCode ?? prev.code,
+            discountType: nextPromo.discountType,
+            discountValue: nextPromo.discountValue,
+          };
+          appliedPromoRef.current = updated;
+          setAppliedPromo(updated);
+        }
+      }
+      if (updates.giftCards && updates.giftCards.length > 0) {
+        const balanceById = new Map(
+          updates.giftCards.map((g) => [g.id, g.liveBalance]),
+        );
+        const prev = appliedGiftCardsRef.current;
+        let changed = false;
+        const next = prev.map((card) => {
+          const liveBalance = balanceById.get(card.discountId);
+          if (
+            liveBalance !== undefined &&
+            (Math.abs(card.discountValue - liveBalance) >= 0.005 ||
+              (card.balance !== undefined &&
+                Math.abs(card.balance - liveBalance) >= 0.005))
+          ) {
+            changed = true;
+            return {
+              ...card,
+              discountValue: liveBalance,
+              balance: liveBalance,
+            };
+          }
+          return card;
+        });
+        if (changed) {
+          appliedGiftCardsRef.current = next;
+          setAppliedGiftCards(next);
+        }
+      }
+    },
+    [],
+  );
+
+  // Removing the last item also drops any applied codes —
+  // only once the cart has loaded successfully so a transient network failure never wipes saved codes.
+  useEffect(() => {
+    if (!isLoading && hasLoadedCartSuccessfully && items.length === 0) {
+      clearDiscounts();
+      try {
+        localStorage.removeItem("checkout_form_data");
+        localStorage.removeItem("checkout_form_drafts");
+        localStorage.removeItem("pending_checkout_id");
+      } catch {
+        // Ignore storage access errors
+      }
+    }
+  }, [isLoading, hasLoadedCartSuccessfully, items.length, clearDiscounts]);
+
+  const syncDiscounts = useCallback(
+    () => syncDiscountsFromDb(),
+    [syncDiscountsFromDb],
+  );
+
+  // Monotonic mutation version + monotonic refresh sequence + latest refresh promise
+  // + active-write counter + per-item write serialization prevent stale refreshCart()
+  // responses from flashing older quantities/prices or prematurely clearing isLoading
+  // when multiple refreshCart() calls overlap.
   const cartVersionRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const latestRefreshPromiseRef = useRef<Promise<{
+    discountsChanged: boolean;
+    hadPriceUpdates: boolean;
+  }> | null>(null);
+  const pendingDiscountSyncRef = useRef(false);
+  const activeWritesRef = useRef(0);
   const itemQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const latestQtyByItemRef = useRef<Map<string, number>>(new Map());
+  const pendingMutationsRef = useRef(0);
+  pendingMutationsRef.current = pendingMutations;
+  const lastFocusRefreshRef = useRef(0);
 
   const itemCount = useMemo(
     () => items.reduce((sum, i) => sum + i.quantity, 0),
@@ -117,31 +559,123 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     [items],
   );
 
-  const refreshCart = useCallback(async () => {
-    const startVersion = cartVersionRef.current;
-    try {
-      const result = await getCart();
-      // Discard stale response if a newer optimistic mutation happened mid-flight
-      if (cartVersionRef.current !== startVersion) return;
-      if (result.success) {
-        // Sort items by createdAt to ensure consistent order (first added = first displayed)
-        const sortedItems = (result.items as CartItem[]).sort((a, b) => {
-          return (
-            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-          );
-        });
-        setItems(sortedItems);
+  const refreshCart = useCallback(
+    async (options?: {
+      skipDiscountSync?: boolean;
+    }): Promise<{ discountsChanged: boolean; hadPriceUpdates: boolean }> => {
+      const wantsDiscountSync = !options?.skipDiscountSync;
+      if (wantsDiscountSync) {
+        pendingDiscountSyncRef.current = true;
       }
-    } catch (error) {
-      console.error("Error refreshing cart:", error);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+      const startVersion = cartVersionRef.current;
+      const seq = ++refreshSeqRef.current;
+
+      const run = (async (): Promise<{
+        discountsChanged: boolean;
+        hadPriceUpdates: boolean;
+      }> => {
+        let discountsChanged = false;
+        let hadPriceUpdates = false;
+        try {
+          const result = await getCart();
+          // If a newer refreshCart() started mid-flight, await IT instead of resolving
+          // early with stale items or prematurely clearing isLoading.
+          if (seq !== refreshSeqRef.current) {
+            const newer = latestRefreshPromiseRef.current;
+            if (newer && newer !== run) {
+              return await newer;
+            }
+            return { discountsChanged: false, hadPriceUpdates: false };
+          }
+          // Discard stale response if a newer optimistic mutation happened mid-flight
+          if (cartVersionRef.current !== startVersion) {
+            return { discountsChanged: false, hadPriceUpdates: false };
+          }
+          if (result.success) {
+            setHasLoadedCartSuccessfully(true);
+            if (result.priceUpdates && result.priceUpdates.length > 0) {
+              hadPriceUpdates = true;
+            }
+            // Sort items by createdAt to ensure consistent order (first added = first displayed)
+            const sortedItems = (result.items as CartItem[]).sort((a, b) => {
+              return (
+                new Date(a.createdAt).getTime() -
+                new Date(b.createdAt).getTime()
+              );
+            });
+            setItems((prev) =>
+              JSON.stringify(prev) === JSON.stringify(sortedItems)
+                ? prev
+                : sortedItems,
+            );
+            // Sync live discounts when the cart has items and either this call or an
+            // earlier superseded refresh requested discount syncing.
+            const shouldSyncDiscounts =
+              (wantsDiscountSync || pendingDiscountSyncRef.current) &&
+              sortedItems.length > 0;
+            if (shouldSyncDiscounts) {
+              pendingDiscountSyncRef.current = false;
+              discountsChanged = await syncDiscountsFromDb();
+            } else if (sortedItems.length === 0) {
+              pendingDiscountSyncRef.current = false;
+            }
+          }
+        } catch (error) {
+          console.error("Error refreshing cart:", error);
+          if (seq !== refreshSeqRef.current) {
+            const newer = latestRefreshPromiseRef.current;
+            if (newer && newer !== run) {
+              return await newer;
+            }
+          }
+        } finally {
+          if (seq === refreshSeqRef.current) {
+            setIsLoading(false);
+          }
+        }
+        return { discountsChanged, hadPriceUpdates };
+      })();
+
+      latestRefreshPromiseRef.current = run;
+      return run;
+    },
+    [syncDiscountsFromDb],
+  );
 
   useEffect(() => {
     refreshCart();
   }, [refreshCart]);
+
+  // Refresh cart items, badge count, and per-item availability when returning
+  // to the tab/window (e.g., after cart changes or bookings in another tab).
+  useEffect(() => {
+    const syncOnReturn = () => {
+      if (document.visibilityState === "hidden") return;
+      if (pendingMutationsRef.current > 0) return;
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 1000) return;
+      lastFocusRefreshRef.current = now;
+      try {
+        syncDiscountsFromStorage(localStorage.getItem(DISCOUNTS_STORAGE_KEY));
+      } catch {
+        // Ignore storage errors
+      }
+      void refreshCart();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncOnReturn();
+      }
+    };
+
+    window.addEventListener("focus", syncOnReturn);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("focus", syncOnReturn);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [refreshCart, syncDiscountsFromStorage]);
 
   const addItem = async (data: {
     programId: string;
@@ -171,23 +705,25 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   };
 
   const removeItem = async (itemId: string) => {
-    const myVersion = ++cartVersionRef.current;
+    cartVersionRef.current += 1;
+    activeWritesRef.current += 1;
     latestQtyByItemRef.current.delete(itemId);
+    setPendingMutations((c) => c + 1);
 
     // Optimistic update: remove item from local state immediately
     setItems((prevItems) => prevItems.filter((item) => item.id !== itemId));
 
-    // Sync with database and refresh once settled so sibling items get fresh maxQuantity
+    // Sync with database and refresh only once ALL concurrent writes have settled
     try {
       await removeFromCart(itemId);
-      if (cartVersionRef.current === myVersion) {
-        await refreshCart();
-      }
     } catch (error) {
       console.error("Error removing item:", error);
-      if (cartVersionRef.current === myVersion) {
+    } finally {
+      activeWritesRef.current = Math.max(0, activeWritesRef.current - 1);
+      if (activeWritesRef.current === 0) {
         await refreshCart();
       }
+      setPendingMutations((c) => Math.max(0, c - 1));
     }
   };
 
@@ -200,53 +736,45 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return { success: true };
     }
 
-    const myVersion = ++cartVersionRef.current;
+    cartVersionRef.current += 1;
+    activeWritesRef.current += 1;
     latestQtyByItemRef.current.set(itemId, quantity);
+    setPendingMutations((c) => c + 1);
 
-    const existing = items.find((item) => item.id === itemId);
-    const isOnCourse = Boolean(
-      parseCartMetadata(existing?.metadata).isOnCourse,
+    // Apply optimistic quantity update immediately so rapid clicks never read stale state
+    setItems((prevItems) =>
+      prevItems.map((item) =>
+        item.id === itemId ? { ...item, quantity } : item,
+      ),
     );
-
-    // Apply optimistic quantity update immediately for non-on-course items
-    if (!isOnCourse) {
-      setItems((prevItems) =>
-        prevItems.map((item) =>
-          item.id === itemId ? { ...item, quantity } : item,
-        ),
-      );
-    }
 
     // Serialize server writes per item so rapid clicks never commit out of order
     const prevTask = itemQueueRef.current.get(itemId) ?? Promise.resolve();
     const currentTask = prevTask
       .catch(() => undefined)
       .then(async (): Promise<{ success: boolean; error?: string }> => {
-        // Coalesce rapid clicks: if an even newer quantity was already requested for this item, skip intermediate write
-        if (latestQtyByItemRef.current.get(itemId) !== quantity) {
-          return { success: true };
-        }
-
         try {
+          // Coalesce rapid clicks: if an even newer quantity was already requested for this item, skip intermediate write
+          if (latestQtyByItemRef.current.get(itemId) !== quantity) {
+            return { success: true };
+          }
+
           const result = await updateCartItem(itemId, quantity);
           if (!result.success) {
             console.warn("Cart quantity update rejected:", result.error);
-            if (cartVersionRef.current === myVersion) {
-              await refreshCart();
-            }
             return { success: false, error: result.error };
-          }
-          // Refresh only if no newer click arrived while saving (avoids flickering back to intermediate counts)
-          if (cartVersionRef.current === myVersion) {
-            await refreshCart();
           }
           return { success: true };
         } catch (error) {
           console.error("Error updating quantity:", error);
-          if (cartVersionRef.current === myVersion) {
+          return { success: false, error: "Failed to update quantity." };
+        } finally {
+          activeWritesRef.current = Math.max(0, activeWritesRef.current - 1);
+          // Only reconcile from Postgres once every in-flight item write has committed
+          if (activeWritesRef.current === 0) {
             await refreshCart();
           }
-          return { success: false, error: "Failed to update quantity." };
+          setPendingMutations((c) => Math.max(0, c - 1));
         }
       });
 
@@ -255,65 +783,96 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   };
 
   const clearCartItems = useCallback(async () => {
-    const myVersion = ++cartVersionRef.current;
+    cartVersionRef.current += 1;
+    activeWritesRef.current += 1;
     latestQtyByItemRef.current.clear();
+    setPendingMutations((c) => c + 1);
 
     // Clear local state immediately so the badge never lingers after checkout.
+    appliedPromoRef.current = null;
+    appliedGiftCardsRef.current = [];
     setItems([]);
-    setAppliedDiscount(null);
+    setAppliedPromo(null);
+    setAppliedGiftCards([]);
+    try {
+      localStorage.removeItem("checkout_form_data");
+      localStorage.removeItem("checkout_form_drafts");
+      localStorage.removeItem("pending_checkout_id");
+    } catch {
+      // Ignore storage access errors
+    }
     try {
       await emptyCart();
-      if (cartVersionRef.current === myVersion) {
-        await refreshCart();
-      }
     } catch (error) {
       console.error("Error clearing cart:", error);
+    } finally {
+      activeWritesRef.current = Math.max(0, activeWritesRef.current - 1);
+      if (activeWritesRef.current === 0) {
+        await refreshCart();
+      }
+      setPendingMutations((c) => Math.max(0, c - 1));
     }
   }, [refreshCart]);
 
-  // Calculate sales tax (Michigan 6%, added on top) and discounts.
-  // Promo codes reduce the taxable subtotal before tax;
-  // gift cards apply as payment after tax so tax is still charged on the purchase.
-  const { taxAmount, discountAmount, finalTotal } = React.useMemo(() => {
+  // Calculate sales tax (Michigan 6%, inclusive or exclusive matching SALES_TAX_INCLUSIVE)
+  // and discounts. Promo codes reduce the taxable subtotal before tax;
+  // gift cards apply as payment after tax, exhausting each card completely
+  // in the exact order it was typed in before touching the next card.
+  const {
+    taxAmount,
+    discountAmount,
+    promoDiscountAmount,
+    giftCardAmount,
+    giftCardAllocations,
+    finalTotal,
+  } = React.useMemo(() => {
     const TAX_RATE = 0.06;
+    const round = (n: number) => Math.round(n * 100) / 100;
 
-    if (appliedDiscount?.type === "promo") {
-      const promoDiscount =
-        appliedDiscount.discountType === "percentage"
-          ? Math.min(total, Math.round(total * appliedDiscount.discountValue) / 100)
-          : Math.min(total, appliedDiscount.discountValue);
-      const taxableSubtotal = Math.max(0, total - promoDiscount);
-      const tax = Math.round(taxableSubtotal * TAX_RATE * 100) / 100;
-      const final = Math.round((taxableSubtotal + tax) * 100) / 100;
-      return {
-        taxAmount: tax,
-        discountAmount: Math.round(promoDiscount * 100) / 100,
-        finalTotal: final,
-      };
+    // 1. Promo code lowers the price before tax
+    const totalCents = Math.round(total * 100);
+    const promoDiscountCents = appliedPromo
+      ? appliedPromo.discountType === "percentage"
+        ? Math.min(
+            totalCents,
+            Math.round((totalCents * appliedPromo.discountValue) / 100),
+          )
+        : Math.min(totalCents, Math.round(appliedPromo.discountValue * 100))
+      : 0;
+    const promoDiscount = promoDiscountCents / 100;
+    const taxableSubtotalCents = Math.max(0, totalCents - promoDiscountCents);
+    // Compute sales tax in exact integer cents to match lib/tax.ts
+    const taxCents = taxInclusive
+      ? taxableSubtotalCents - Math.round(taxableSubtotalCents / (1 + TAX_RATE))
+      : Math.round(taxableSubtotalCents * TAX_RATE);
+    const tax = taxCents / 100;
+    const grossWithTaxCents = taxInclusive
+      ? taxableSubtotalCents
+      : taxableSubtotalCents + taxCents;
+    const grossWithTax = grossWithTaxCents / 100;
+
+    // 2. Gift cards pay toward what's left after tax, sequentially in typed-in order
+    let remaining = grossWithTax;
+    const allocations: GiftCardAllocation[] = [];
+    for (const card of appliedGiftCards) {
+      const used =
+        remaining > 0 ? round(Math.min(remaining, card.discountValue)) : 0;
+      allocations.push({ card, amount: used });
+      remaining = Math.max(0, round(remaining - used));
     }
-
-    const tax = Math.round(total * TAX_RATE * 100) / 100;
-    const grossWithTax = Math.round((total + tax) * 100) / 100;
-
-    if (appliedDiscount?.type === "gift_card") {
-      const giftCardApplied = Math.min(grossWithTax, appliedDiscount.discountValue);
-      const final = Math.max(
-        0,
-        Math.round((grossWithTax - giftCardApplied) * 100) / 100,
-      );
-      return {
-        taxAmount: tax,
-        discountAmount: Math.round(giftCardApplied * 100) / 100,
-        finalTotal: final,
-      };
-    }
+    const giftCardApplied = round(
+      allocations.reduce((sum, entry) => sum + entry.amount, 0),
+    );
 
     return {
       taxAmount: tax,
-      discountAmount: 0,
-      finalTotal: grossWithTax,
+      promoDiscountAmount: promoDiscount,
+      giftCardAmount: giftCardApplied,
+      giftCardAllocations: allocations,
+      discountAmount: round(promoDiscount + giftCardApplied),
+      finalTotal: Math.max(0, round(grossWithTax - giftCardApplied)),
     };
-  }, [appliedDiscount, total]);
+  }, [appliedPromo, appliedGiftCards, total, taxInclusive]);
 
   return (
     <CartContext.Provider
@@ -322,18 +881,29 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         itemCount,
         total,
         taxAmount,
+        taxInclusive,
         discountAmount,
+        promoDiscountAmount,
+        giftCardAmount,
         finalTotal,
         isLoading,
         isAddingToCart,
+        isMutating: pendingMutations > 0,
         cartAnimationTrigger,
         addItem,
         removeItem,
         updateQuantity,
         clearCart: clearCartItems,
         refreshCart,
-        appliedDiscount,
-        setAppliedDiscount,
+        syncDiscounts,
+        appliedPromo,
+        appliedGiftCard,
+        appliedGiftCards,
+        giftCardAllocations,
+        applyDiscount,
+        removeDiscount,
+        clearDiscounts,
+        syncDiscountValues,
       }}
     >
       {children}

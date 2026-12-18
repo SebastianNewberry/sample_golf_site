@@ -1,7 +1,10 @@
 "use server";
 
 import stripe from "@/lib/stripe";
-import { getCheckoutSessionByPaymentIntentId } from "@/db/queries/checkout-sessions";
+import {
+  getCheckoutSessionByCheckoutId,
+  getCheckoutSessionByPaymentIntentId,
+} from "@/db/queries/checkout-sessions";
 
 export interface VerifyPaymentResult {
   verified: boolean;
@@ -37,7 +40,7 @@ export async function verifyPaymentStatus(
       };
     }
 
-    const [paymentIntent, checkout] = await Promise.all([
+    const [paymentIntent, checkoutByPi] = await Promise.all([
       stripe.paymentIntents.retrieve(paymentIntentId),
       getCheckoutSessionByPaymentIntentId(paymentIntentId),
     ]);
@@ -51,6 +54,20 @@ export async function verifyPaymentStatus(
         status: paymentIntent.status,
         error: `Payment was not completed. Status: ${paymentIntent.status}`,
       };
+    }
+
+    // Cart checkouts always have a checkout_session. If it isn't linked to this
+    // PaymentIntent yet, look it up by the checkoutId in the PI metadata, and
+    // never report a cart order as completed until the webhook has fulfilled it.
+    const isCartCheckout = paymentIntent.metadata?.type === "cart_checkout";
+    const checkout =
+      checkoutByPi ??
+      (isCartCheckout && paymentIntent.metadata?.checkoutId
+        ? await getCheckoutSessionByCheckoutId(paymentIntent.metadata.checkoutId)
+        : null);
+
+    if (!checkout && isCartCheckout) {
+      return { verified: false, status: "processing" };
     }
 
     if (!checkout) {
@@ -84,6 +101,12 @@ export async function verifyPaymentStatus(
           checkout.failureReason ||
           "One or more items became unavailable during checkout, and we could not automatically issue your refund. Please contact us at (248) 563-3561 with your payment reference.",
       };
+    }
+
+    // An earlier card attempt on this same PaymentIntent was declined (status
+    // "failed"), but the retry succeeded — the webhook is still fulfilling it.
+    if (checkout.status === "failed" && paymentIntent.status === "succeeded") {
+      return { verified: false, status: "processing" };
     }
 
     if (checkout.status === "failed" || checkout.status === "expired") {

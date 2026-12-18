@@ -8,7 +8,7 @@ import { and, eq, sql } from "drizzle-orm";
  * Generate a 12-character alphanumeric gift card code
  * Uses charset that excludes confusable characters: 0/O, 1/I
  */
-const GIFT_CARD_CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+const GIFT_CARD_CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export function generateGiftCardCode(): string {
   const bytes = new Uint8Array(12);
@@ -55,6 +55,36 @@ export async function getGiftCardByCode(code: string) {
 export async function getGiftCardById(id: string) {
   const result = await db.select().from(giftCard).where(eq(giftCard.id, id));
   return result[0] || null;
+}
+
+export async function getGiftCardByPaymentIntentId(stripePaymentIntentId: string) {
+  const result = await db
+    .select()
+    .from(giftCard)
+    .where(eq(giftCard.stripePaymentIntentId, stripePaymentIntentId))
+    .limit(1);
+  return result[0] || null;
+}
+
+export async function updateGiftCardPaymentIntent(
+  id: string,
+  stripePaymentIntentId: string,
+) {
+  const [updated] = await db
+    .update(giftCard)
+    .set({ stripePaymentIntentId })
+    .where(eq(giftCard.id, id))
+    .returning();
+  return updated || null;
+}
+
+export async function cancelPendingGiftCard(id: string) {
+  const [updated] = await db
+    .update(giftCard)
+    .set({ status: "cancelled", isActive: false })
+    .where(and(eq(giftCard.id, id), eq(giftCard.status, "pending")))
+    .returning();
+  return updated || null;
 }
 
 export async function activateGiftCard(id: string) {
@@ -104,7 +134,7 @@ export async function applyGiftCardRedemption(
       .where(eq(giftCard.id, params.giftCardId))
       .for("update");
 
-    if (!card) throw new Error(`Gift card ${params.giftCardId} not found`);
+    if (!card) throw new Error("The applied gift card is no longer available.");
 
     const currentBalance = parseFloat(card.currentBalance);
     if (!card.isActive || card.status !== "active") {

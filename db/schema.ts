@@ -943,6 +943,17 @@ export const bookingRelations = relations(booking, ({ one, many }) => ({
   juniorRegistrations: many(juniorRegistration),
 }));
 
+// Site-wide configurable settings (singleton row id = "default")
+export const siteSettings = pgTable("site_settings", {
+  id: text("id").primaryKey().default("default"),
+  calendarResetMonth: integer("calendar_reset_month").notNull().default(11), // 1-12 (November = 11)
+  calendarResetDay: integer("calendar_reset_day").notNull().default(1), // 1-31
+  updatedAt: timestamp("updated_at")
+    .defaultNow()
+    .$onUpdate(() => /* @__PURE__ */ new Date())
+    .notNull(),
+});
+
 // Type exports
 export type User = typeof user.$inferSelect;
 export type NewUser = typeof user.$inferInsert;
@@ -987,3 +998,5 @@ export type PromoCodeRedemption = typeof promoCodeRedemption.$inferSelect;
 export type NewPromoCodeRedemption = typeof promoCodeRedemption.$inferInsert;
 export type SeriesSlotEnrollment = typeof seriesSlotEnrollment.$inferSelect;
 export type NewSeriesSlotEnrollment = typeof seriesSlotEnrollment.$inferInsert;
+export type SiteSettings = typeof siteSettings.$inferSelect;
+export type NewSiteSettings = typeof siteSettings.$inferInsert;

@@ -2,7 +2,7 @@ import "server-only";
 
 import fs from "node:fs";
 import path from "node:path";
-import { resend, DEFAULT_FROM_EMAIL } from "./resend";
+import { resend, DEFAULT_FROM_EMAIL, hasEmailApiKey } from "./resend";
 
 interface SessionDate {
   date: string; // Formatted date string like "Tuesday, December 29, 2026"
@@ -43,9 +43,116 @@ interface EmailParams {
   items: RegistrationItem[];
   totalAmount: string;
   paymentId: string;
+  /** First name to greet this recipient by (every email on an order gets a copy) */
+  greetingName?: string;
+  /** Subtotal / discount / tax breakdown shown above the total */
+  orderSummary?: OrderSummary;
 }
 
-const DEFAULT_PUBLIC_SITE_URL = "https://sample-golf-site.vercel.app";
+export interface OrderSummary {
+  subtotalAmount: string;
+  discountAmount: string;
+  taxAmount: string;
+  totalAmount: string;
+  taxInclusive: boolean;
+  discountLabel?: string;
+  /** Set when a promo code and/or gift card were used: shown as separate lines */
+  promoAmount?: string;
+  promoLabel?: string;
+  giftCardAmount?: string;
+  giftCardLabel?: string;
+  giftCardLines?: Array<{ label: string; amount: string }>;
+  /** Sub-$0.50 remainder that was not charged */
+  waivedAmount?: string;
+}
+
+function receiptRows(orderSummary: OrderSummary) {
+  const money = (v?: string) => (v ? parseFloat(v) : 0);
+  const tax = money(orderSummary.taxAmount);
+  const gcLines = (orderSummary.giftCardLines ?? []).filter(
+    (line) => money(line.amount) > 0,
+  );
+  const hasSplit = Boolean(
+    orderSummary.promoLabel ||
+      orderSummary.giftCardLabel ||
+      gcLines.length > 0,
+  );
+  const promo = hasSplit ? money(orderSummary.promoAmount) : 0;
+  const giftCard = hasSplit
+    ? gcLines.length > 0
+      ? gcLines.reduce((sum, line) => sum + money(line.amount), 0)
+      : money(orderSummary.giftCardAmount)
+    : 0;
+  const discount = hasSplit ? 0 : money(orderSummary.discountAmount);
+  const waived = money(orderSummary.waivedAmount);
+  const rows: Array<{ label: string; value: string; green?: boolean }> = [];
+
+  if (promo > 0 || giftCard > 0 || discount > 0 || waived > 0 || (tax > 0 && !orderSummary.taxInclusive)) {
+    rows.push({ label: "Subtotal", value: `$${orderSummary.subtotalAmount}` });
+  }
+  // A promo code lowers the price before tax
+  if (promo > 0) {
+    rows.push({ label: orderSummary.promoLabel ?? "Promo", value: `-$${orderSummary.promoAmount}`, green: true });
+  }
+  if (discount > 0) {
+    rows.push({ label: orderSummary.discountLabel ?? "Discount", value: `-$${orderSummary.discountAmount}`, green: true });
+  }
+  if (tax > 0) {
+    rows.push({
+      label: orderSummary.taxInclusive ? "Sales tax (included)" : "Sales tax",
+      value: `$${orderSummary.taxAmount}`,
+    });
+  }
+  // Gift card(s) pay toward the total after tax — one line per card in typed-in order
+  if (gcLines.length > 0) {
+    for (const line of gcLines) {
+      rows.push({ label: line.label, value: `-$${line.amount}`, green: true });
+    }
+  } else if (giftCard > 0) {
+    rows.push({ label: orderSummary.giftCardLabel ?? "Gift Card", value: `-$${orderSummary.giftCardAmount}`, green: true });
+  }
+  if (waived > 0) {
+    rows.push({ label: "Balance waived", value: `-$${orderSummary.waivedAmount}`, green: true });
+  }
+  return rows;
+}
+
+function escapeHtml(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatReceiptSummaryHtml(orderSummary?: OrderSummary): string {
+  if (!orderSummary) return "";
+  return receiptRows(orderSummary)
+    .map((row) => {
+      const color = row.green ? "#166534" : "#6b7280";
+      return `
+      <tr>
+        <td style="padding: 6px 0; color: ${color}; font-size: 13px; border-bottom: 1px solid #f3f4f6;">
+          ${escapeHtml(row.label)}
+        </td>
+        <td style="padding: 6px 0; color: ${color}; font-size: 13px; text-align: right; border-bottom: 1px solid #f3f4f6;">
+          ${escapeHtml(row.value)}
+        </td>
+      </tr>
+    `;
+    })
+    .join("");
+}
+
+function formatReceiptSummaryText(orderSummary?: OrderSummary): string {
+  if (!orderSummary) return "";
+  const lines = receiptRows(orderSummary).map((row) => `  ${row.label}: ${row.value}`);
+  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
+}
+
+const DEFAULT_PUBLIC_SITE_URL = "https://toskigolfacademy.com";
 
 function getPublicBaseUrl(): string {
   const raw = (
@@ -92,7 +199,7 @@ function formatSessionDateCartStyle(sd: SessionDate): string {
       ? `${sd.time} - ${sd.endTime}`
       : sd.time;
   if (sd.dayOfWeek && sd.shortDate) {
-    return `${sd.dayOfWeek}, ${timeRange} · ${sd.shortDate}`;
+    return `${sd.dayOfWeek}, ${sd.shortDate} · ${timeRange}`;
   }
   return `${sd.date} · ${timeRange}`;
 }
@@ -109,44 +216,22 @@ function getLocationByDate(_date?: Date): { name: string; full: string } {
 }
 
 /**
- * Formats session dates in the same clean style as the shopping cart
- * (Day of week, Start - End · Date).
+ * Formats session dates as a consistent bulleted list — one bold line per session
+ * (Day of week, Date · Start - End) across sessions, series, and private instruction.
  */
 function formatSessionDatesHtml(sessionDates?: SessionDate[]): string {
   if (!sessionDates || sessionDates.length === 0) return "";
 
-  if (sessionDates.length === 1) {
-    return `<div style="margin-top: 4px; color: #111827; font-size: 14px; font-weight: 600;">${formatSessionDateCartStyle(sessionDates[0])}</div>`;
-  }
-
   const listItems = sessionDates
     .map(
       (sd) =>
-        `<li style="margin: 4px 0; color: #111827; font-size: 14px; font-weight: 500;">${formatSessionDateCartStyle(sd)}</li>`,
+        `<li style="margin: 4px 0; color: #111827; font-size: 14px; font-weight: 600; line-height: 1.5;">${escapeHtml(formatSessionDateCartStyle(sd))}</li>`,
     )
     .join("");
 
   return `<ul style="margin: 6px 0 0 0; padding-left: 18px; list-style-type: disc;">${listItems}</ul>`;
 }
 
-function getProgramSpecificContent(
-  programName: string,
-  participantName: string,
-) {
-  const name = programName.toLowerCase();
-
-  const programWelcome = name.includes("golf for women")
-    ? "Thank you for choosing Toski Golf Academy's Golf for Women Program. Our professional staff is committed to inspiring you to identify and reach your full potential in golf."
-    : "Thank you for choosing Toski Golf Academy. Our professional staff is committed to inspiring you to identify and reach your full potential in golf.";
-
-  return `
-    <div style="margin-top: 14px; border-top: 1px solid #e5e7eb; padding-top: 12px;">
-      <p style="margin: 0; color: #374151; font-size: 14px; line-height: 1.55;">
-        ${participantName}, ${programWelcome}
-      </p>
-    </div>
-  `;
-}
 
 /**
  * Generate professional HTML email template for registration confirmation
@@ -155,7 +240,7 @@ function generateConfirmationEmailHtml(
   params: EmailParams,
   logoSrc: string = LOGO_URL,
 ): string {
-  const { to, items, totalAmount } = params;
+  const { items, totalAmount } = params;
 
   if (!items || items.length === 0) {
     console.error("[Email] No items provided for email generation");
@@ -172,22 +257,39 @@ function generateConfirmationEmailHtml(
       ? (firstItem.formData as { firstName?: string })?.firstName
       : (firstItem.formData as { primaryContactFirstName?: string })
           ?.primaryContactFirstName;
-  const greetingName = primaryFirstName || "there";
+  const greetingName = params.greetingName || primaryFirstName || "there";
 
   const itemsHtml = items
-    .map((item) => {
+    .map((item, index) => {
       const isJunior = item.registrationType === "junior";
       const participantName = isJunior
-        ? `${item.formData.childFirstName} ${item.formData.childLastName}`
-        : `${item.formData.firstName} ${item.formData.lastName}`;
+        ? `${escapeHtml(item.formData.childFirstName)} ${escapeHtml(item.formData.childLastName)}`.trim()
+        : `${escapeHtml(item.formData.firstName)} ${escapeHtml(item.formData.lastName)}`.trim();
 
-      const contactInfo = isJunior
-        ? `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Parent/Guardian: ${item.formData.primaryContactFirstName} ${item.formData.primaryContactLastName}</p>
-           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${item.formData.primaryContactEmail}</p>
-           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${item.formData.primaryContactPhone}</p>
-           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Child's Age: ${item.formData.childAge}</p>`
-        : `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${item.formData.email}</p>
-           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${item.formData.phoneNumber}</p>`;
+      const contactLines: string[] = [];
+      if (isJunior) {
+        const parentName = `${escapeHtml(item.formData.primaryContactFirstName)} ${escapeHtml(item.formData.primaryContactLastName)}`.trim();
+        if (parentName) {
+          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Parent/Guardian: ${parentName}</p>`);
+        }
+        if (item.formData.primaryContactEmail) {
+          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(item.formData.primaryContactEmail)}</p>`);
+        }
+        if (item.formData.primaryContactPhone) {
+          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(item.formData.primaryContactPhone)}</p>`);
+        }
+        if (item.formData.childAge !== undefined && item.formData.childAge !== null && String(item.formData.childAge).trim() !== "") {
+          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Child's Age: ${escapeHtml(item.formData.childAge)}</p>`);
+        }
+      } else {
+        if (item.formData.email) {
+          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(item.formData.email)}</p>`);
+        }
+        if (item.formData.phoneNumber) {
+          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(item.formData.phoneNumber)}</p>`);
+        }
+      }
+      const contactInfo = contactLines.join("\n           ");
 
       let sessionHtml = "";
       if (item.sessionDates && item.sessionDates.length > 0) {
@@ -199,19 +301,15 @@ function generateConfirmationEmailHtml(
           </div>
         `;
       } else if (item.sessionInfo) {
-        sessionHtml = `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Session: ${item.sessionInfo}</p>`;
+        sessionHtml = `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Session: ${escapeHtml(item.sessionInfo)}</p>`;
       }
 
       const location = getLocationByDate(item.startDate);
-      const specificContent = getProgramSpecificContent(
-        item.programName,
-        participantName,
-      );
 
       return `
-        <div style="background-color: #f9fafb; border-radius: 8px; padding: 20px; margin-bottom: 16px; border: 1px solid #e5e7eb;">
+        <div style="padding: ${index === 0 ? "0 0 16px 0" : "16px 0"};${index > 0 ? " border-top: 1px solid #e5e7eb;" : ""}">
           <h3 style="margin: 0 0 10px 0; color: #166534; font-size: 18px; font-weight: 700;">
-            ${item.programName}
+            ${escapeHtml(item.programName)}
           </h3>
           <p style="margin: 4px 0; color: #374151; font-size: 14px; font-weight: 500;">
             Participant: ${participantName}
@@ -221,7 +319,6 @@ function generateConfirmationEmailHtml(
             Location: <strong>${location.name}</strong>
           </p>
           ${contactInfo}
-          ${specificContent}
         </div>
       `;
     })
@@ -232,10 +329,10 @@ function generateConfirmationEmailHtml(
       (item) => `
       <tr>
         <td style="padding: 8px 0; color: #374151; font-size: 14px; border-bottom: 1px solid #f3f4f6;">
-          ${item.programName}
+          ${escapeHtml(item.programName)}
         </td>
         <td style="padding: 8px 0; color: #111827; font-size: 14px; font-weight: 500; text-align: right; border-bottom: 1px solid #f3f4f6;">
-          $${item.price}
+          $${escapeHtml(item.price)}
         </td>
       </tr>
     `,
@@ -272,7 +369,7 @@ function generateConfirmationEmailHtml(
               <tr>
                 <td style="padding: 30px 40px 16px 40px;">
                   <p style="margin: 0 0 14px 0; color: #374151; font-size: 16px; line-height: 1.6;">
-                    Hi ${greetingName},
+                    Hi ${escapeHtml(greetingName)},
                   </p>
                   <p style="margin: 0 0 22px 0; color: #374151; font-size: 15px; line-height: 1.6;">
                     Thank you for your registration with Toski Golf Academy! Please review the important academy information below, followed by the details of your registration and order summary.
@@ -299,19 +396,22 @@ function generateConfirmationEmailHtml(
                   <h2 style="margin: 0 0 14px 0; color: #111827; font-size: 18px; font-weight: 700; border-bottom: 2px solid #e5e7eb; padding-bottom: 8px;">
                     Registration Details
                   </h2>
-                  ${itemsHtml}
+                  <div style="background-color: #f9fafb; border-radius: 10px; padding: 20px 20px 4px 20px; margin-bottom: 16px; border: 1px solid #e5e7eb;">
+                    ${itemsHtml}
+                  </div>
 
                   <!-- Order Summary -->
                   <div style="background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 18px 20px; margin: 20px 0 24px 0;">
                     <p style="margin: 0 0 10px 0; color: #6b7280; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;">Order Summary</p>
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                       ${receiptItemsHtml}
+                      ${formatReceiptSummaryHtml(params.orderSummary)}
                       <tr>
                         <td style="padding: 12px 0 0 0; color: #111827; font-size: 16px; font-weight: 700; border-top: 2px solid #e5e7eb;">
                           Total
                         </td>
                         <td style="padding: 12px 0 0 0; color: #166534; font-size: 18px; font-weight: 700; text-align: right; border-top: 2px solid #e5e7eb;">
-                          $${totalAmount}
+                          $${escapeHtml(params.orderSummary?.totalAmount ?? totalAmount)}
                         </td>
                       </tr>
                     </table>
@@ -325,7 +425,7 @@ function generateConfirmationEmailHtml(
                   <div style="border-top: 1px solid #e5e7eb; padding-top: 22px; text-align: center;">
                     <h3 style="margin: 0 0 8px 0; color: #111827; font-size: 16px; font-weight: 700;">Questions? Contact Us</h3>
                     <p style="margin: 0 0 4px 0; color: #6b7280; font-size: 14px;">
-                      Email: <a href="mailto:info@toskigolfacademy.com" style="color: #166534; text-decoration: none; font-weight: 500;">info@toskigolfacademy.com</a>
+                      Email: <a href="mailto:toskigolfacademy@gmail.com" style="color: #166534; text-decoration: none; font-weight: 500;">toskigolfacademy@gmail.com</a>
                     </p>
                     <p style="margin: 0; color: #6b7280; font-size: 14px;">
                       Phone: <a href="tel:+12485633561" style="color: #166534; text-decoration: none; font-weight: 500;">(248) 563-3561</a>
@@ -339,9 +439,6 @@ function generateConfirmationEmailHtml(
                 <td style="background-color: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb;">
                   <p style="margin: 0; color: #9ca3af; font-size: 12px; text-align: center;">
                     &copy; ${new Date().getFullYear()} Toski Golf Academy. All rights reserved.
-                  </p>
-                  <p style="margin: 6px 0 0 0; color: #9ca3af; font-size: 11px; text-align: center;">
-                    This confirmation was sent to ${to}.
                   </p>
                 </td>
               </tr>
@@ -359,47 +456,63 @@ function generateConfirmationEmailHtml(
  * Generate plain text version of the confirmation email
  */
 function generateConfirmationEmailText(params: EmailParams): string {
-  const { to, items, totalAmount } = params;
+  const { items, totalAmount } = params;
 
   const firstItem = items[0];
   const primaryFirstName =
     firstItem?.registrationType === "adult"
-      ? firstItem.formData?.firstName
-      : firstItem.formData?.primaryContactFirstName;
-  const greetingName = primaryFirstName || "there";
+      ? firstItem?.formData?.firstName
+      : firstItem?.formData?.primaryContactFirstName;
+  const greetingName = params.greetingName || primaryFirstName || "there";
 
   const itemsText = items
     .map((item, index) => {
+      const fd = item.formData ?? {};
       const participantName =
         item.registrationType === "adult"
-          ? `${item.formData.firstName} ${item.formData.lastName}`
-          : `${item.formData.childFirstName} ${item.formData.childLastName}`;
+          ? `${fd.firstName ?? ""} ${fd.lastName ?? ""}`.trim()
+          : `${fd.childFirstName ?? ""} ${fd.childLastName ?? ""}`.trim();
 
-      const contactInfo =
+      const contactLines =
         item.registrationType === "adult"
-          ? `Email: ${item.formData.email}
-Phone: ${item.formData.phoneNumber}`
-          : `Parent/Guardian: ${item.formData.primaryContactFirstName} ${item.formData.primaryContactLastName}
-Email: ${item.formData.primaryContactEmail}
-Phone: ${item.formData.primaryContactPhone}
-Child's Age: ${item.formData.childAge}`;
+          ? [
+              fd.email ? `   Email: ${fd.email}` : null,
+              fd.phoneNumber ? `   Phone: ${fd.phoneNumber}` : null,
+            ]
+          : [
+              fd.primaryContactFirstName || fd.primaryContactLastName
+                ? `   Parent/Guardian: ${`${fd.primaryContactFirstName ?? ""} ${fd.primaryContactLastName ?? ""}`.trim()}`
+                : null,
+              fd.primaryContactEmail ? `   Email: ${fd.primaryContactEmail}` : null,
+              fd.primaryContactPhone ? `   Phone: ${fd.primaryContactPhone}` : null,
+              fd.childAge != null ? `   Child's Age: ${fd.childAge}` : null,
+            ];
+
+      const sessionLines: string[] = [];
+      if (item.sessionDates && item.sessionDates.length > 0) {
+        sessionLines.push(
+          `   Scheduled Session${item.sessionDates.length > 1 ? "s" : ""}:`,
+        );
+        for (const sd of item.sessionDates) {
+          sessionLines.push(`     - ${formatSessionDateCartStyle(sd)}`);
+        }
+      } else if (item.sessionInfo) {
+        sessionLines.push(`   Session: ${item.sessionInfo}`);
+      }
 
       const location = getLocationByDate(item.startDate);
 
-      return `
-${index + 1}. ${item.programName}
-   Participant: ${participantName}
-   ${item.sessionInfo ? `Session: ${item.sessionInfo}` : ""}
-   Location: ${location.name}
-   ${contactInfo}
-
-   We will meet on the practice tee, which is located behind the clubhouse. Look for the black and white Titleist tent. If you have clubs bring them with you. If not, clubs are provided for you at no cost and we prefer that you don't buy clubs until after you start your class. When you're ready we will recommend the appropriate clubs to help you lower your scores and increase your enjoyment of the game.
-
-   Golf classes will be held outside, so check the weather forecast on the day of your class and dress accordingly. In the event of inclement weather, the class will be postponed and rescheduled for a later date. An Academy staff member will notify you by email or text when a class is cancelled. If you have to miss a class, we will do our best to accommodate a make-up session on another day. Just contact a member of the Academy staff and we will do our best to fulfill your request.
-
-   We encourage you to contact the Academy directly with any questions about your program or any other programs we offer.`;
+      return [
+        `${index + 1}. ${item.programName}`,
+        participantName ? `   Participant: ${participantName}` : null,
+        ...sessionLines,
+        `   Location: ${location.name}`,
+        ...contactLines,
+      ]
+        .filter((line): line is string => Boolean(line))
+        .join("\n");
     })
-    .join("\n");
+    .join("\n\n");
 
   const receiptText = items
     .map(
@@ -417,6 +530,13 @@ Hi ${greetingName},
 
 Thank you for your registration with Toski Golf Academy!
 
+IMPORTANT STUDENT INFORMATION
+-----------------------------
+- Where to Meet: We meet on the practice tee, located behind the clubhouse. Look for the black and white Titleist tent.
+- Equipment: If you have clubs, bring them with you. If not, clubs are provided at no cost — we prefer you wait to purchase clubs until after starting your class so we can recommend the right fit.
+- Weather Policy: Classes are held outdoors; please dress for the forecast. In the event of inclement weather, we will reschedule and notify you by email or text.
+- Attendance: If you need to miss a session, contact Academy staff and we will do our best to arrange a make-up session.
+
 REGISTRATION DETAILS
 --------------------
 ${itemsText}
@@ -425,16 +545,15 @@ Again, thank you for selecting our Academy and we look forward to seeing you on 
 
 QUESTIONS? CONTACT US
 ---------------------
-Email: info@toskigolfacademy.com
+Email: toskigolfacademy@gmail.com
 Phone: (248) 563-3561
 
 ORDER SUMMARY
 -------------
 ${receiptText}
-  Total: $${totalAmount}
+${formatReceiptSummaryText(params.orderSummary)}  Total: $${params.orderSummary?.totalAmount ?? totalAmount}
 
 © ${new Date().getFullYear()} Toski Golf Academy. All rights reserved.
-This email was sent to ${to} regarding your registration.
 `.trim();
 }
 
@@ -447,8 +566,8 @@ export async function sendRegistrationConfirmationEmail(
   try {
     const { to, items, totalAmount, paymentId } = params;
 
-    if (!process.env.EMAIL_API_KEY) {
-      console.error("EMAIL_API_KEY is not configured");
+    if (!hasEmailApiKey()) {
+      console.error("EMAIL_API_KEY / RESEND_API_KEY is not configured");
       return { success: false, error: "Email service not configured" };
     }
 
@@ -513,8 +632,8 @@ export async function sendScheduleConflictEmail(
       return { success: false, error: "SITE_OWNER_EMAIL not configured" };
     }
 
-    if (!process.env.EMAIL_API_KEY) {
-      console.error("EMAIL_API_KEY is not configured");
+    if (!hasEmailApiKey()) {
+      console.error("EMAIL_API_KEY / RESEND_API_KEY is not configured");
       return { success: false, error: "Email service not configured" };
     }
 
@@ -572,8 +691,8 @@ export async function sendOrderRefundedConflictEmail(params: {
   refundAmount?: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    if (!process.env.EMAIL_API_KEY) {
-      console.error("EMAIL_API_KEY is not configured");
+    if (!hasEmailApiKey()) {
+      console.error("EMAIL_API_KEY / RESEND_API_KEY is not configured");
       return { success: false, error: "Email service not configured" };
     }
 
@@ -590,7 +709,7 @@ export async function sendOrderRefundedConflictEmail(params: {
       "",
       amountLine,
       "",
-      "Please visit toskigolfacademy.com to select another available time or session, or contact us at info@toskigolfacademy.com / (248) 563-3561 if you need assistance.",
+      "Please visit toskigolfacademy.com to select another available time or session, or contact us at toskigolfacademy@gmail.com / (248) 563-3561 if you need assistance.",
       "",
       "Toski Golf Academy",
     ].join("\n");
@@ -610,6 +729,66 @@ export async function sendOrderRefundedConflictEmail(params: {
     return { success: true };
   } catch (error) {
     console.error("Error sending conflict refund email:", error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : "Unknown error",
+    };
+  }
+}
+
+/**
+ * Tell academy staff (SITE_OWNER_EMAIL, or CONTACT_NOTIFICATION_EMAIL if set)
+ * that someone sent the website contact form. Replying goes to the customer.
+ */
+export async function sendContactFormNotification(params: {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phoneNumber: string;
+  subject: string;
+  message: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const staffEmail = (
+      process.env.CONTACT_NOTIFICATION_EMAIL || process.env.SITE_OWNER_EMAIL
+    )?.trim();
+    if (!staffEmail) {
+      console.warn("[Email] No staff email configured; skipping contact form notification.");
+      return { success: false, error: "Staff email not configured" };
+    }
+    if (!hasEmailApiKey()) {
+      console.error("EMAIL_API_KEY / RESEND_API_KEY is not configured");
+      return { success: false, error: "Email service not configured" };
+    }
+
+    const text = [
+      "New Contact Form Message - Toski Golf Academy",
+      "=============================================",
+      "",
+      `From: ${params.firstName} ${params.lastName}`,
+      `Email: ${params.email}`,
+      `Phone: ${params.phoneNumber}`,
+      `Subject: ${params.subject}`,
+      "",
+      params.message,
+      "",
+      "Reply to this email to respond to the customer directly.",
+    ].join("\n");
+
+    const { error } = await resend.emails.send({
+      from: DEFAULT_FROM_EMAIL,
+      to: [staffEmail],
+      replyTo: params.email,
+      subject: `Website message: ${params.subject.replace(/[\r\n]+/g, " ").trim()}`.slice(0, 150),
+      text,
+    });
+    if (error) {
+      console.error("Failed to send contact form notification:", error);
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (error) {
+    console.error("Error sending contact form notification:", error);
     return {
       success: false,
       error: error instanceof Error ? error.message : "Unknown error",

@@ -1,6 +1,7 @@
 import Image from "next/image";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
+import { PROGRAM_IMAGES } from "@/lib/program-images";
 
 export default function Hero() {
   return (
@@ -8,7 +9,7 @@ export default function Hero() {
       {/* Hero Image Background */}
       <div className="absolute inset-0">
         <Image
-          src="/hero.webp"
+          src={PROGRAM_IMAGES.heroImage}
           alt="Golf Course - Toski Golf Academy"
           fill
           className="object-cover"
@@ -31,7 +32,10 @@ export default function Hero() {
           - Troy, Michigan -
         </p>
         <div className="mt-8">
-          <Button asChild className="tracking-wide uppercase rounded-full px-8">
+          <Button
+            asChild
+            className="tracking-wide uppercase rounded-full px-8 hover:bg-golf-orange/90"
+          >
             <Link href="/contact">CONTACT US</Link>
           </Button>
         </div>

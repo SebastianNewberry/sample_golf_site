@@ -1,3 +1,5 @@
+import "server-only";
+
 import { google, calendar_v3, people_v1 } from 'googleapis';
 import { Credentials } from 'google-auth-library';
 
@@ -83,7 +85,7 @@ export async function getCalendars(accessToken: string, refreshToken?: string): 
     }
 }
 
-// Create a calendar event for a program session
+// Create a calendar event for a program session (idempotent on deterministic event IDs)
 export async function createEvent(
     accessToken: string,
     refreshToken: string | undefined,
@@ -96,10 +98,44 @@ export async function createEvent(
         const response = await calendar.events.insert({
             calendarId,
             requestBody: eventData,
-            sendUpdates: 'all'
         });
         return response.data;
-    } catch (error) {
+    } catch (error: unknown) {
+        const errCode =
+            typeof error === 'object' && error !== null
+                ? (error as { code?: number; status?: number }).code ??
+                  (error as { status?: number }).status
+                : undefined;
+        if (errCode === 409 && eventData.id) {
+            try {
+                const calendar = createCalendarClient(accessToken, refreshToken, onTokens);
+                const existing = await calendar.events.get({
+                    calendarId,
+                    eventId: eventData.id,
+                });
+                if (existing.data.status === 'cancelled') {
+                    // Tombstoned ID cannot be inserted again; restore/update it as confirmed
+                    const restored = await calendar.events.update({
+                        calendarId,
+                        eventId: eventData.id,
+                        requestBody: {
+                            ...eventData,
+                            status: 'confirmed',
+                        },
+                    });
+                    return restored.data;
+                }
+                const updated = await calendar.events.update({
+                    calendarId,
+                    eventId: eventData.id,
+                    requestBody: eventData,
+                });
+                return updated.data;
+            } catch (recoveryError) {
+                console.error('Error recovering 409 calendar event:', recoveryError);
+                throw new Error('Failed to recover existing calendar event');
+            }
+        }
         console.error('Error creating calendar event:', error);
         throw new Error('Failed to create calendar event');
     }
@@ -205,12 +241,23 @@ export async function refreshAccessToken(refreshToken: string) {
 }
 
 // Create authenticated people client
-export function createPeopleClient(accessToken: string, refreshToken?: string): people_v1.People {
+export function createPeopleClient(
+    accessToken: string,
+    refreshToken?: string,
+    onTokens?: (tokens: { access_token?: string | null; refresh_token?: string | null }) => void | Promise<void>,
+): people_v1.People {
     const auth = createOAuthClient();
     auth.setCredentials({
         access_token: accessToken,
         refresh_token: refreshToken
     });
+    if (onTokens) {
+        auth.on('tokens', (tokens) => {
+            Promise.resolve(onTokens(tokens)).catch((err) =>
+                console.error('Failed to persist refreshed People API OAuth tokens:', err),
+            );
+        });
+    }
     return google.people({ version: 'v1', auth });
 }
 
@@ -223,10 +270,11 @@ export async function createContact(
         familyName: string;
         email?: string;
         phoneNumber?: string;
-    }
+    },
+    onTokens?: (tokens: { access_token?: string | null; refresh_token?: string | null }) => void | Promise<void>,
 ) {
     try {
-        const people = createPeopleClient(accessToken, refreshToken);
+        const people = createPeopleClient(accessToken, refreshToken, onTokens);
 
         const resource: people_v1.Schema$Person = {
             names: [{ givenName: contactData.givenName, familyName: contactData.familyName }],
@@ -256,10 +304,11 @@ export async function createContact(
 export async function searchContact(
     accessToken: string,
     refreshToken: string | undefined,
-    email: string
+    email: string,
+    onTokens?: (tokens: { access_token?: string | null; refresh_token?: string | null }) => void | Promise<void>,
 ) {
     try {
-        const people = createPeopleClient(accessToken, refreshToken);
+        const people = createPeopleClient(accessToken, refreshToken, onTokens);
 
         const response = await people.people.searchContacts({
             query: email,

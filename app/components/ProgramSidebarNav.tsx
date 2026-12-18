@@ -6,6 +6,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
+import { getCatalogEntryByHref } from "@/lib/program-catalog";
 import {
   getProgramNavLinks,
   type ProgramNavVariant,
@@ -44,10 +45,10 @@ function SidebarLinkRow({
       className={cn(
         "block px-4 text-sm transition-colors",
         compact ? "py-2.5" : "py-3",
-        pending
+        pending && !isActive
           ? "bg-orange-50/80 font-medium text-gray-500"
           : isActive
-            ? "bg-white font-bold text-gray-800 hover:bg-gray-50"
+            ? "bg-white font-bold text-gray-800"
             : "bg-white font-medium text-gray-700 hover:bg-gray-50",
       )}
     >
@@ -69,9 +70,11 @@ function ProgramNavLinks({
 }) {
   const pathname = usePathname();
   const { isHrefActive } = useProgramVisibility();
-  const links = getProgramNavLinks(variant).filter((link) =>
-    isHrefActive(link.href),
-  );
+  const links = getProgramNavLinks(variant).filter((link) => {
+    const catalogEntry = getCatalogEntryByHref(link.href);
+    if (catalogEntry?.showInNav === false) return false;
+    return isHrefActive(link.href);
+  });
   const reduceMotion = useReducedMotion();
   const activeIndex = links.findIndex((link) => link.href === pathname);
   const memoryKey = `${variant}-${surface}`;
@@ -86,16 +89,23 @@ function ProgramNavLinks({
     const item = itemRefs.current[activeIndex];
     if (!item) return;
 
-    const next = { top: item.offsetTop, height: item.offsetHeight };
+    const measure = () => {
+      if (item.offsetHeight === 0) return;
+      const next = { top: item.offsetTop, height: item.offsetHeight };
+      // Capture the previous position once per mount (guards Strict Mode replays).
+      if (!capturedFromRef.current) {
+        capturedFromRef.current = true;
+        fromRectRef.current = lastIndicatorRect.get(memoryKey) ?? null;
+      }
+      lastIndicatorRect.set(memoryKey, next);
+      setRect(next);
+    };
 
-    // Capture the previous position once per mount (guards Strict Mode replays).
-    if (!capturedFromRef.current) {
-      capturedFromRef.current = true;
-      fromRectRef.current = lastIndicatorRect.get(memoryKey) ?? null;
-    }
-
-    lastIndicatorRect.set(memoryKey, next);
-    setRect(next);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(item);
+    return () => ro.disconnect();
   }, [activeIndex, memoryKey, compact]);
 
   const from = fromRectRef.current;
@@ -130,7 +140,20 @@ function ProgramNavLinks({
             ref={(node) => {
               itemRefs.current[index] = node;
             }}
-            onClick={onLinkClick}
+            aria-current={isActive ? "page" : undefined}
+            onClick={(e) => {
+              if (
+                isActive &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey &&
+                e.button === 0
+              ) {
+                e.preventDefault();
+              }
+              onLinkClick?.();
+            }}
             className="relative block"
           >
             <SidebarLinkRow

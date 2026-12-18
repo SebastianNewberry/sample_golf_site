@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, ReactNode, ReactElement, useEffect } from "react";
+import { useState, ReactNode, ReactElement, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Accordion,
@@ -14,7 +15,7 @@ import { ProgramSidebarHeader } from "@/app/components/ProgramSidebarHeader";
 import { ProgramSidebarNav } from "@/app/components/ProgramSidebarNav";
 import { useProgramSidebarNav } from "@/lib/use-program-sidebar-nav";
 import { SessionSchedulePanel } from "@/app/components/SessionSchedulePanel";
-import type { ProgramSession } from "@/db/schema";
+import type { ProgramSession } from "@/lib/program-types";
 
 type RenderProps = {
   selectedSessionId: string;
@@ -58,15 +59,57 @@ export function JuniorProgramPageWrapper({
   });
   const { showNav, toggleNav } = useProgramSidebarNav();
 
-  // Keep purchase selection synced if initialSessionId or sessions update
+  const router = useRouter();
+  const lastRefreshRef = useRef(0);
+
+  // Refresh server-provided session availability on tab refocus / visibility return
   useEffect(() => {
-    if (initialSessionId) {
-      const session = sessions.find((s) => s.id === initialSessionId);
-      if (session && isSessionUnavailable(session)) {
+    const refreshIfStale = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastRefreshRef.current < 3000) return;
+      lastRefreshRef.current = now;
+      router.refresh();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshIfStale();
+      }
+    };
+    window.addEventListener("focus", refreshIfStale);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("focus", refreshIfStale);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [router]);
+
+  const lastAppliedInitialSessionRef = useRef<string | undefined>(
+    initialSessionId,
+  );
+
+  // Keep accordion & purchase selection synced if initialSessionId or sessions update
+  useEffect(() => {
+    if (
+      initialSessionId &&
+      initialSessionId !== lastAppliedInitialSessionRef.current
+    ) {
+      lastAppliedInitialSessionRef.current = initialSessionId;
+      const matched = sessions.find((s) => s.id === initialSessionId);
+      if (matched) {
+        setExpandedSessionId(matched.id);
+        setPurchaseSessionId(isSessionUnavailable(matched) ? "" : matched.id);
+        return;
+      }
+    }
+
+    if (purchaseSessionId) {
+      const selected = sessions.find((s) => s.id === purchaseSessionId);
+      if (!selected || isSessionUnavailable(selected)) {
         setPurchaseSessionId("");
       }
     }
-  }, [initialSessionId, sessions]);
+  }, [initialSessionId, purchaseSessionId, sessions]);
 
   const handleAccordionChange = (val: string) => {
     setExpandedSessionId(val);

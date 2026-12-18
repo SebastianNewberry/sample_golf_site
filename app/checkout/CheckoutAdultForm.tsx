@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect } from "react";
-import { useRouter } from "next/navigation";
 
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -22,14 +21,25 @@ import { formatPhoneNumber, formatPhoneNumberInput, usPhoneNumberSchema } from "
 
 // Zod schema for adult checkout form
 const adultCheckoutSchema = z.object({
-  firstName: z.string().min(1, "First name is required"),
-  lastName: z.string().min(1, "Last name is required"),
-  email: z.string().email("Invalid email address"),
+  firstName: z.string().trim().min(1, "First name is required"),
+  lastName: z.string().trim().min(1, "Last name is required"),
+  email: z.string().trim().email("Invalid email address"),
   phoneNumber: usPhoneNumberSchema,
   additionalComments: z.string().optional(),
 });
 
 export type AdultFormData = z.infer<typeof adultCheckoutSchema>;
+
+export interface PreviousJuniorParentData {
+  primaryContactFirstName: string;
+  primaryContactLastName: string;
+  primaryContactEmail: string;
+  primaryContactPhone: string;
+}
+
+export type AdultCopySource =
+  | { sourceType: "adult"; data: AdultFormData }
+  | { sourceType: "junior"; data: PreviousJuniorParentData };
 
 interface CheckoutAdultFormProps {
   programId: string;
@@ -38,8 +48,9 @@ interface CheckoutAdultFormProps {
   onSubmit: (data: AdultFormData) => void;
   onBack: () => void;
   isLast: boolean;
+  isFreeOrder?: boolean;
   isProcessing: boolean;
-  primaryFormData?: AdultFormData | null;
+  primaryFormData?: AdultCopySource | null;
   storageKey: string;
   onGoToCart: () => void;
 }
@@ -50,12 +61,12 @@ export function CheckoutAdultForm({
   onSubmit,
   onBack,
   isLast,
+  isFreeOrder = false,
   isProcessing,
   primaryFormData,
   storageKey,
   onGoToCart,
 }: CheckoutAdultFormProps) {
-  const router = useRouter();
   // Normalize initialData to ensure phoneNumber is properly formatted
   const normalizedInitialData = initialData
     ? {
@@ -81,17 +92,27 @@ export function CheckoutAdultForm({
   useEffect(() => {
     if (storageKey) {
       try {
-        const allDataString = localStorage.getItem("checkout_form_data");
+        const allDataString = localStorage.getItem("checkout_form_drafts");
         if (allDataString) {
           const allData = JSON.parse(allDataString);
           const draftData = allData[storageKey];
-          if (draftData) {
-            if (draftData.phoneNumber) {
-              draftData.phoneNumber = formatPhoneNumber(draftData.phoneNumber);
+          if (draftData && typeof draftData === "object") {
+            const draft = draftData as Partial<Record<keyof AdultFormData, unknown>>;
+            if (typeof draft.firstName === "string") {
+              form.setValue("firstName", draft.firstName);
             }
-            Object.keys(draftData).forEach((key) => {
-              form.setValue(key as any, draftData[key]);
-            });
+            if (typeof draft.lastName === "string") {
+              form.setValue("lastName", draft.lastName);
+            }
+            if (typeof draft.email === "string") {
+              form.setValue("email", draft.email);
+            }
+            if (typeof draft.phoneNumber === "string") {
+              form.setValue("phoneNumber", formatPhoneNumber(draft.phoneNumber));
+            }
+            if (typeof draft.additionalComments === "string") {
+              form.setValue("additionalComments", draft.additionalComments);
+            }
           }
         }
       } catch (e) {
@@ -105,10 +126,10 @@ export function CheckoutAdultForm({
     const subscription = form.watch((value) => {
       if (storageKey) {
         try {
-          const allDataString = localStorage.getItem("checkout_form_data");
+          const allDataString = localStorage.getItem("checkout_form_drafts");
           const allData = allDataString ? JSON.parse(allDataString) : {};
           allData[storageKey] = { ...allData[storageKey], ...value };
-          localStorage.setItem("checkout_form_data", JSON.stringify(allData));
+          localStorage.setItem("checkout_form_drafts", JSON.stringify(allData));
         } catch (e) {
           console.error("Failed to save draft", e);
         }
@@ -125,13 +146,33 @@ export function CheckoutAdultForm({
   };
 
   const handleCopyRegistration = () => {
-    if (primaryFormData) {
-      form.setValue("firstName", primaryFormData.firstName);
-      form.setValue("lastName", primaryFormData.lastName);
-      form.setValue("email", primaryFormData.email);
-      form.setValue("phoneNumber", primaryFormData.phoneNumber);
-      // We don't copy specific comments usually, but could if desired
+    if (!primaryFormData) return;
+
+    const opts = { shouldDirty: true, shouldValidate: true } as const;
+
+    if (primaryFormData.sourceType === "junior") {
+      const parent = primaryFormData.data;
+      form.setValue("firstName", parent.primaryContactFirstName, opts);
+      form.setValue("lastName", parent.primaryContactLastName, opts);
+      form.setValue("email", parent.primaryContactEmail, opts);
+      form.setValue(
+        "phoneNumber",
+        formatPhoneNumber(parent.primaryContactPhone),
+        opts,
+      );
+      return;
     }
+
+    const prevAdult = primaryFormData.data;
+    form.setValue("firstName", prevAdult.firstName, opts);
+    form.setValue("lastName", prevAdult.lastName, opts);
+    form.setValue("email", prevAdult.email, opts);
+    form.setValue(
+      "phoneNumber",
+      formatPhoneNumber(prevAdult.phoneNumber),
+      opts,
+    );
+    form.setValue("additionalComments", prevAdult.additionalComments || "", opts);
   };
 
   return (
@@ -142,12 +183,14 @@ export function CheckoutAdultForm({
           <div className="bg-green-50 border border-green-200 rounded-lg p-3 sm:p-5 mb-4 sm:mb-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4">
             <div>
               <h4 className="text-green-900 font-semibold mb-1 text-xs">
-                Repeat details from previous registration?
+                {primaryFormData.sourceType === "junior"
+                  ? "Reuse Parent/Guardian contact details?"
+                  : "Repeat details from previous registration?"}
               </h4>
               <p className="text-xs text-green-700">
-                Registering for another person? You can reuse previous details
-                from a previous registration if you don&apos;t have their
-                information yet.
+                {primaryFormData.sourceType === "junior"
+                  ? "Copy the parent/guardian name, email, and phone from your previous junior registration."
+                  : "Copy details from your previous registration (you can still edit any field)."}
               </p>
             </div>
             <Button
@@ -157,7 +200,9 @@ export function CheckoutAdultForm({
               onClick={handleCopyRegistration}
               className="bg-white text-green-700 border-green-300 enabled:hover:bg-green-50 enabled:hover:text-green-800 enabled:hover:border-green-400 whitespace-nowrap shrink-0"
             >
-              Copy previous details
+              {primaryFormData.sourceType === "junior"
+                ? "Copy Contact Details"
+                : "Copy Previous Details"}
             </Button>
           </div>
         )}
@@ -282,19 +327,41 @@ export function CheckoutAdultForm({
               type="submit"
               size="sm"
               disabled={isProcessing}
-              className="h-9 sm:h-10 rounded-lg min-w-0 flex-1 sm:flex-initial px-4 sm:px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed"
+              className={`h-9 sm:h-10 rounded-lg min-w-0 flex-1 sm:flex-initial px-4 sm:px-5 text-sm font-semibold text-white cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:cursor-not-allowed ${
+                isLast && isFreeOrder
+                  ? "bg-green-600 enabled:hover:bg-green-700"
+                  : "bg-orange-500 enabled:hover:bg-orange-600"
+              }`}
             >
-              <span className="truncate">
-                {isLast ? "Continue to Payment" : "Next Registration"}
-              </span>
-              <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
+              {isProcessing ? (
+                <>
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin shrink-0" />
+                  <span className="truncate">
+                    {isLast && isFreeOrder ? "Completing Order..." : "Processing..."}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="truncate">
+                    {isLast
+                      ? isFreeOrder
+                        ? "Complete Order"
+                        : "Continue to Payment"
+                      : "Next Registration"}
+                  </span>
+                  {!(isLast && isFreeOrder) && (
+                    <ArrowRight className="ml-1.5 h-4 w-4 shrink-0" />
+                  )}
+                </>
+              )}
             </Button>
           </div>
           <div className="text-center">
             <button
               type="button"
               onClick={onGoToCart}
-              className="text-xs text-gray-500 underline underline-offset-2 hover:text-gray-800 transition-colors cursor-pointer"
+              disabled={isProcessing}
+              className="text-xs text-gray-500 underline underline-offset-2 enabled:hover:text-gray-800 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Back to Review Cart
             </button>

@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { Button } from "@/components/ui/button";
 import { ChevronDown, Menu, X, ChevronRight } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import logo from "@/public/logo.webp";
@@ -34,7 +33,7 @@ const adultPrograms = [
   },
   {
     title: "Golf For Women Program",
-    desc: "A time-tested program designed for new golfers and experienced players to learn the game and build confidence. Includes personalized instruction on fundamentals and course navigation.",
+    desc: "A time-tested program designed for new golfers and experienced golfers to learn the game and build confidence. Includes personalized instruction on fundamentals and course navigation.",
     href: "/adult-programs/women",
   },
   {
@@ -87,16 +86,6 @@ const juniorPrograms = [
   },
 ];
 
-const tapProps = {
-  whileTap: { scale: 0.98 },
-  transition: {
-    type: "spring" as const,
-    stiffness: 500,
-    damping: 30,
-    mass: 0.6,
-  },
-};
-
 export default function Navigation() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -128,6 +117,11 @@ export default function Navigation() {
     });
     return () => cancelAnimationFrame(rafId);
   }, [navMode]);
+
+  // Close mobile drawer whenever route changes
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
 
   // Reset / reveal navbar on route change or when mobile hamburger menu opens
   useEffect(() => {
@@ -398,6 +392,7 @@ export default function Navigation() {
             <div className="flex w-full items-center justify-between gap-3 xl:w-auto">
               <Link
                 href="/"
+                onClick={handleLinkClick}
                 className="group flex max-h-full shrink-0 items-center gap-2"
               >
                 <Image
@@ -412,6 +407,7 @@ export default function Navigation() {
               <CartIcon disablePopup onNavigate={() => setOpen(false)} />
               <motion.button
                 aria-label="Toggle menu"
+                aria-expanded={open}
                 type="button"
                 className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md border hover:bg-gray-300"
                 onClick={() => setOpen((s) => !s)}
@@ -440,12 +436,24 @@ export default function Navigation() {
             <div
               className="flex items-center gap-2"
               onMouseLeave={handleProgramsMenuLeave}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDesktopMenu(null);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setDesktopMenu(null);
+                }
+              }}
             >
             {visibleJuniorProgramLinks.length > 0 && (
             <div className="relative flex">
               <Link
                 href={juniorProgramsHref}
+                aria-expanded={desktopMenu === "junior"}
                 onMouseEnter={() => openDesktopMenu("junior")}
+                onFocus={() => setDesktopMenu("junior")}
                 onClick={handleDesktopLinkClick}
                 className={`relative z-40 inline-flex items-center gap-1 rounded-md px-4 py-2 text-sm font-bold cursor-pointer ${
                   isJuniorProgramsActive ? "text-orange-600" : "text-gray-800"
@@ -457,7 +465,7 @@ export default function Navigation() {
                 {desktopMenu === "junior" && (
                   <motion.div
                     initial={{ opacity: 0 }}
-                    animate={{ opacity: 1, transition: { duration: 0.35 } }}
+                    animate={{ opacity: 1, transition: { duration: 0.2 } }}
                     exit={{
                       opacity: 0,
                       pointerEvents: "none",
@@ -468,16 +476,11 @@ export default function Navigation() {
                   >
                     <motion.div
                       initial={{ y: -6 }}
-                      animate={{ y: 0, transition: { duration: 0.35 } }}
+                      animate={{ y: 0, transition: { duration: 0.2 } }}
                       exit={{ y: -6, transition: menuExitTransition }}
                       className="rounded-xl bg-gray-200 p-4 shadow-lg ring ring-gray-300"
                     >
-                    <motion.div
-                      initial={{ pointerEvents: "none" }}
-                      animate={{ pointerEvents: "auto", transition: { delay: 0.35 } }}
-                      exit={{ pointerEvents: "none", transition: { duration: 0 } }}
-                      className="flex flex-col gap-5"
-                    >
+                    <div className="flex flex-col gap-5">
                       {/* Top Row - Program Links */}
                       <div className="grid grid-cols-3 gap-4">
                         {visibleJuniorProgramLinks
@@ -554,39 +557,42 @@ export default function Navigation() {
                           <Image
                             src={aboutOurJuniorPrograms}
                             alt="Junior Programs"
+                            sizes="380px"
                             className="w-full h-[220px] object-cover rounded-md shadow-sm"
                           />
                           <div className="grid grid-cols-2 gap-3 pt-1">
                             <div className="space-y-2">
-                              <div className="relative h-[120px] w-full">
+                              <div className="relative h-[120px] w-full rounded-md bg-white shadow-sm overflow-hidden">
                                 <Image
                                   src={pgaMember}
                                   alt="PGA Member"
                                   fill
-                                  className="object-cover rounded-md shadow-sm"
+                                  sizes="180px"
+                                  className="object-contain p-1"
                                 />
                               </div>
-                              <p className="text-[10px] text-gray-600 text-center font-semibold uppercase tracking-wider">
+                              <p className="text-xs text-gray-600 text-center font-semibold">
                                 PGA Member
                               </p>
                             </div>
                             <div className="space-y-2">
-                              <div className="relative h-[120px] w-full">
+                              <div className="relative h-[120px] w-full rounded-md bg-white shadow-sm overflow-hidden">
                                 <Image
                                   src={usKidsGolfCertified}
                                   alt="US Kids Golf Certified"
                                   fill
-                                  className="object-cover rounded-md shadow-sm"
+                                  sizes="180px"
+                                  className="object-contain p-1"
                                 />
                               </div>
-                              <p className="text-[10px] text-gray-600 text-center font-semibold uppercase tracking-wider">
+                              <p className="text-xs text-gray-600 text-center font-semibold">
                                 U.S. Kids Golf Certified
                               </p>
                             </div>
                           </div>
                         </div>
                       </div>
-                    </motion.div>
+                    </div>
                     </motion.div>
                   </motion.div>
                 )}
@@ -598,7 +604,9 @@ export default function Navigation() {
             <div className="relative flex">
               <Link
                 href={adultProgramsHref}
+                aria-expanded={desktopMenu === "adult"}
                 onMouseEnter={() => openDesktopMenu("adult")}
+                onFocus={() => setDesktopMenu("adult")}
                 onClick={handleDesktopLinkClick}
                 className={`relative z-40 inline-flex items-center gap-1 rounded-md px-4 py-2 text-sm font-bold cursor-pointer ${
                   isAdultProgramsActive ? "text-orange-600" : "text-gray-800"
@@ -610,7 +618,7 @@ export default function Navigation() {
                 {desktopMenu === "adult" && (
                   <motion.div
                     initial={{ opacity: 0 }}
-                    animate={{ opacity: 1, transition: { duration: 0.35 } }}
+                    animate={{ opacity: 1, transition: { duration: 0.2 } }}
                     exit={{
                       opacity: 0,
                       pointerEvents: "none",
@@ -621,16 +629,11 @@ export default function Navigation() {
                   >
                     <motion.div
                       initial={{ y: -6 }}
-                      animate={{ y: 0, transition: { duration: 0.35 } }}
+                      animate={{ y: 0, transition: { duration: 0.2 } }}
                       exit={{ y: -6, transition: menuExitTransition }}
                       className="rounded-xl bg-gray-200 p-4 shadow-lg ring ring-gray-300"
                     >
-                    <motion.ul
-                      initial={{ pointerEvents: "none" }}
-                      animate={{ pointerEvents: "auto", transition: { delay: 0.35 } }}
-                      exit={{ pointerEvents: "none", transition: { duration: 0 } }}
-                      className="grid grid-cols-2 gap-2"
-                    >
+                    <ul className="grid grid-cols-2 gap-2">
                       {visibleAdultPrograms.map((program) => (
                         <li key={program.title}>
                           <Link
@@ -655,7 +658,7 @@ export default function Navigation() {
                           </Link>
                         </li>
                       ))}
-                    </motion.ul>
+                    </ul>
                     </motion.div>
                   </motion.div>
                 )}
@@ -722,7 +725,7 @@ export default function Navigation() {
               {visibleJuniorProgramLinks.length > 0 && (
               <details ref={juniorDetailsRef} className="group px-3">
                 <summary
-                  className={`hover:bg-gray-300 flex cursor-pointer list-none items-center justify-between rounded-md px-0 py-2 text-sm font-bold ${
+                  className={`hover:bg-gray-300 flex cursor-pointer list-none items-center justify-between rounded-md px-0 py-2 text-sm font-bold select-none ${
                     isJuniorProgramsActive ? "text-orange-600" : "text-gray-800"
                   }`}
                 >
@@ -777,6 +780,7 @@ export default function Navigation() {
                           src={aboutOurJuniorPrograms}
                           alt="Junior Programs"
                           fill
+                          sizes="(max-width: 1279px) 92vw, 380px"
                           className="object-cover rounded-lg"
                         />
                       </div>
@@ -794,12 +798,13 @@ export default function Navigation() {
                       </p>
                       <div className="grid grid-cols-2 gap-2 pt-2">
                         <div className="space-y-1">
-                          <div className="relative w-full h-48">
+                          <div className="relative w-full h-48 rounded-lg bg-white overflow-hidden">
                             <Image
                               src={pgaMember}
                               alt="PGA Member"
                               fill
-                              className="object-cover rounded-lg"
+                              sizes="(max-width: 1279px) 44vw, 180px"
+                              className="object-contain p-2"
                             />
                           </div>
                           <p className="text-xs text-gray-600 text-center font-semibold">
@@ -807,12 +812,13 @@ export default function Navigation() {
                           </p>
                         </div>
                         <div className="space-y-1">
-                          <div className="relative w-full h-48">
+                          <div className="relative w-full h-48 rounded-lg bg-white overflow-hidden">
                             <Image
                               src={usKidsGolfCertified}
                               alt="US Kids Golf Certified"
                               fill
-                              className="object-cover rounded-lg"
+                              sizes="(max-width: 1279px) 44vw, 180px"
+                              className="object-contain p-2"
                             />
                           </div>
                           <p className="text-xs text-gray-600 text-center font-semibold">
@@ -844,7 +850,7 @@ export default function Navigation() {
               {visibleAdultPrograms.length > 0 && (
               <details ref={adultDetailsRef} className="group px-3">
                 <summary
-                  className={`hover:bg-gray-300 flex cursor-pointer list-none items-center justify-between rounded-md px-0 py-2 text-sm font-bold ${
+                  className={`hover:bg-gray-300 flex cursor-pointer list-none items-center justify-between rounded-md px-0 py-2 text-sm font-bold select-none ${
                     isAdultProgramsActive ? "text-orange-600" : "text-gray-800"
                   }`}
                 >
@@ -855,7 +861,7 @@ export default function Navigation() {
                   />
                 </summary>
                 <div className="mt-2 rounded-lg p-2 bg-gray-200">
-                  <ul className="grid grid-cols-2 gap-1">
+                  <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                     {visibleAdultPrograms.map((program) => (
                       <li key={program.title}>
                         <Link

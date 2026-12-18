@@ -3,9 +3,6 @@ import "server-only";
 import { db } from "@/db";
 import {
   booking,
-  NewBooking,
-  adultRegistration,
-  juniorRegistration,
   program,
   programSession,
   instructorAvailability,
@@ -32,93 +29,6 @@ export async function getActiveBookingsByType(type: "adult" | "junior") {
 
 export async function getAllBookings() {
   return await db.select().from(booking);
-}
-
-// NOTE: neon-http driver does not fully support transactions in all modes.
-// We use manual consistency handling here.
-export async function createBooking(
-  data: NewBooking,
-  participants: any[], // Type loose here as we handle specific tables inside
-) {
-  // 1. Create the booking record
-  const [newBooking] = await db.insert(booking).values(data).returning();
-
-  // 2. If no participants, we are done
-  if (participants.length === 0) {
-    return newBooking;
-  }
-
-  // 3. Try to add participants
-  try {
-    const type = data.type;
-
-    if (type === 'adult') {
-      const adultParticipants = participants.map(p => ({
-        bookingId: newBooking.id,
-        firstName: p.firstName,
-        lastName: p.lastName,
-        email: p.email,
-        phoneNumber: p.phoneNumber,
-        phoneType: p.phoneType || null,
-        preferredContactMethod: p.preferredContactMethod || null,
-        hasOwnClubs: p.hasOwnClubs || false,
-        additionalComments: p.additionalComments || null,
-        userId: data.userId || p.userId, // fallback
-      }));
-
-      const validAdults = adultParticipants.map(p => ({
-        ...p,
-        userId: p.userId || newBooking.userId, // Use booking owner if no specific user
-      })).filter(p => p.userId);
-
-      if (validAdults.length > 0) {
-        await db.insert(adultRegistration).values(validAdults as any);
-      }
-    } else {
-      const juniorParticipants = participants.map(p => ({
-        bookingId: newBooking.id,
-        // Junior fields
-        primaryContactFirstName: p.primaryContactFirstName,
-        primaryContactLastName: p.primaryContactLastName,
-        primaryContactEmail: p.primaryContactEmail,
-        primaryContactPhone: p.primaryContactPhone,
-        childFirstName: p.childFirstName,
-        childLastName: p.childLastName,
-        childAge: p.childAge,
-        childExperienceLevel: p.childExperienceLevel,
-        phoneType: p.phoneType,
-        preferredContactMethod: p.preferredContactMethod,
-        hasOwnClubs: p.hasOwnClubs,
-        friendsToGroupWith: p.friendsToGroupWith || null,
-        additionalComments: p.additionalComments || null,
-        userId: data.userId || p.userId,
-      }));
-
-      const validJuniors = juniorParticipants.map(p => ({
-        ...p,
-        userId: p.userId || newBooking.userId,
-      })).filter(p => p.userId);
-
-      if (validJuniors.length > 0) {
-        await db.insert(juniorRegistration).values(validJuniors as any);
-      }
-    }
-
-  } catch (error) {
-    // 4. If participant insertion fails, ROLLBACK manually
-    console.error("Failed to add participants, rolling back booking:", error);
-    try {
-      await db.delete(booking).where(eq(booking.id, newBooking.id));
-    } catch (deleteError) {
-      console.error(
-        "CRITICAL: Failed to rollback booking after participant failure:",
-        deleteError,
-      );
-    }
-    throw error; // Rethrow original error
-  }
-
-  return newBooking;
 }
 
 export async function checkTimeSlotAvailability(
@@ -163,8 +73,9 @@ export async function checkTimeSlotAvailability(
   }
 
   // 2. Check active group & series program sessions (of active programs) so private lessons cannot overlap scheduled classes
-  // Widen endDate pre-filter by 24h so midnight-UTC endDates never miss same-day afternoon/evening slots.
+  // Widen both startDate (+24h) and endDate (-24h) pre-filters so midnight/noon-UTC bounds never miss same-day slots.
   const dayBufferStart = new Date(startTime.getTime() - 24 * 60 * 60 * 1000);
+  const dayBufferEnd = new Date(endTime.getTime() + 24 * 60 * 60 * 1000);
   const overlappingSessions = await db
     .select({
       id: programSession.id,
@@ -178,7 +89,7 @@ export async function checkTimeSlotAvailability(
       and(
         eq(programSession.isActive, true),
         eq(program.isActive, true),
-        lt(programSession.startDate, endTime),
+        lt(programSession.startDate, dayBufferEnd),
         gt(programSession.endDate, dayBufferStart),
       ),
     );
@@ -302,57 +213,6 @@ export async function getBookingById(id: string) {
       juniorRegistrations: true,
     },
   });
-}
-
-export async function addBookingParticipants(
-  bookingId: string,
-  participants: any[],
-) {
-  if (participants.length === 0) return;
-
-  // We need to know the type for sure.
-  // Assuming callers might pass mixed array or we check first element?
-  // But safest is to key off 'type' prop if present.
-
-  const adults = participants.filter(p => p.type === 'adult').map(p => ({
-    bookingId,
-    firstName: p.firstName,
-    lastName: p.lastName,
-    email: p.email,
-    phoneNumber: p.phoneNumber,
-    phoneType: p.phoneType || null,
-    preferredContactMethod: p.preferredContactMethod || null,
-    hasOwnClubs: p.hasOwnClubs || false,
-    additionalComments: p.additionalComments || null,
-    userId: p.userId,
-  })).filter(p => p.userId); // userId required
-
-  const juniors = participants.filter(p => p.type === 'junior').map(p => ({
-    bookingId,
-    // Junior fields
-    primaryContactFirstName: p.primaryContactFirstName,
-    primaryContactLastName: p.primaryContactLastName,
-    primaryContactEmail: p.primaryContactEmail,
-    primaryContactPhone: p.primaryContactPhone,
-    childFirstName: p.childFirstName,
-    childLastName: p.childLastName,
-    childAge: p.childAge,
-    childExperienceLevel: p.childExperienceLevel,
-    phoneType: p.phoneType,
-    preferredContactMethod: p.preferredContactMethod,
-    hasOwnClubs: p.hasOwnClubs,
-    friendsToGroupWith: p.friendsToGroupWith || null,
-    additionalComments: p.additionalComments || null,
-    userId: p.userId,
-  })).filter(p => p.userId);
-
-  if (adults.length > 0) {
-    await db.insert(adultRegistration).values(adults as any);
-  }
-
-  if (juniors.length > 0) {
-    await db.insert(juniorRegistration).values(juniors as any);
-  }
 }
 
 export async function deleteBooking(id: string) {

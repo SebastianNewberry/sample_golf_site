@@ -5,7 +5,7 @@ import { JuniorProgramPageWrapper } from "@/app/components/JuniorProgramPageWrap
 import { ProgramFeaturesAndDetails } from "@/app/components/ProgramFeaturesAndDetails";
 import { programPageClientGrid } from "@/app/components/program-page-layout";
 import { parseSchedule } from "@/lib/session-schedule";
-import type { ProgramSession } from "@/db/schema";
+import type { ProgramSession } from "@/lib/program-types";
 
 interface BeginnerSeriesPageClientProps {
   imageUrl?: string | undefined;
@@ -44,7 +44,9 @@ export function BeginnerSeriesPageClient({
       id: s.id,
       name: s.name,
       startDate,
-      isBooked: (s as ProgramSession & { isBooked?: boolean }).isBooked,
+      isBooked: s.isBooked,
+      spotsRemaining:
+        s.spotsRemaining ?? Math.max(0, s.capacity - s.enrolledCount),
       schedule,
     };
   });

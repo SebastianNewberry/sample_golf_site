@@ -4,15 +4,16 @@ import { z } from "zod";
 import { insertContactSubmission } from "@/db/queries/contact-submissions";
 import type { NewContactSubmission } from "@/db/schema";
 import { usPhoneNumberSchema } from "@/lib/utils";
+import { sendContactFormNotification } from "@/lib/email";
 
 // Zod schema for contact form validation
 const contactFormSchema = z.object({
-  firstName: z.string().min(1, "First name is required"),
-  lastName: z.string().min(1, "Last name is required"),
+  firstName: z.string().trim().min(1, "First name is required"),
+  lastName: z.string().trim().min(1, "Last name is required"),
   phoneNumber: usPhoneNumberSchema,
-  email: z.email("Invalid email address"),
-  subject: z.string().min(1, "Subject is required"),
-  message: z.string().min(1, "Message is required"),
+  email: z.string().trim().email("Invalid email address"),
+  subject: z.string().trim().min(1, "Subject is required"),
+  message: z.string().trim().min(1, "Message is required"),
 });
 
 export type ContactFormData = z.infer<typeof contactFormSchema>;
@@ -37,6 +38,9 @@ export async function submitContactForm(formData: ContactFormData) {
 
     // Insert into database
     const result = await insertContactSubmission(submissionData);
+
+    // Let staff know right away (the message is already saved if email fails)
+    await sendContactFormNotification(validatedData);
 
     return {
       success: true,

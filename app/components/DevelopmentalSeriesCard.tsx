@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import { ProgramPurchaseSection } from "@/app/components/ProgramPurchaseSection";
 import { ProgramPageTitle } from "@/app/components/ProgramPageTitle";
 import {
@@ -8,7 +9,9 @@ import {
   programCardImageContainer,
   programCardImageFrame,
 } from "@/app/components/program-page-layout";
-import { ProgramSession } from "@/db/schema";
+import type { ProgramSession } from "@/lib/program-types";
+import { PROGRAM_IMAGES, resolveProgramImage } from "@/lib/program-images";
+import { SafeHTML } from "@/app/components/SafeHTML";
 import { parseSchedule } from "@/lib/session-schedule";
 
 interface DevelopmentalSeriesCardProps {
@@ -16,6 +19,8 @@ interface DevelopmentalSeriesCardProps {
   programName: string;
   programPrice: number;
   duration: string;
+  description?: string | null;
+  imageUrl?: string | null;
   sessions: ProgramSession[];
   selectedSessionId?: string;
   onSessionChange?: (sessionId: string) => void;
@@ -26,6 +31,8 @@ export function DevelopmentalSeriesCard({
   programName,
   programPrice,
   duration,
+  description,
+  imageUrl,
   sessions,
   selectedSessionId,
   onSessionChange,
@@ -45,9 +52,14 @@ export function DevelopmentalSeriesCard({
       <div className={programCardImageContainer}>
         <div className={programCardImageFrame}>
           <div data-program-reveal className="h-full w-full">
-            <img
-              src="/junior_development_series.gif"
-              alt="Junior Developmental Series"
+            <Image
+              src={
+                resolveProgramImage(imageUrl, programId) ||
+                PROGRAM_IMAGES.juniorDevelopmentSeries
+              }
+              alt={programName || "Junior Developmental Series"}
+              fill
+              sizes="(max-width: 1024px) 100vw, 600px"
               className={programCardImageClass}
             />
           </div>
@@ -61,24 +73,27 @@ export function DevelopmentalSeriesCard({
           className="text-lg font-bold text-gray-900 mb-2"
         />
         <div data-program-reveal>
-        <p className="text-gray-700 text-sm leading-relaxed mb-2">
-          Our <strong>Junior Developmental Series</strong> is designed for
-          intermediate to advanced junior golfers looking to expand their golf
-          skills and improve on-course play, and for those players who aspire to
-          play or are already playing competitive golf.
-        </p>
-        <p className="text-gray-600 text-sm leading-relaxed mb-2">
-          The <strong>Junior Developmental Series</strong> builds on principles
-          learned in <strong>Junior Beginner Series</strong>.
-        </p>
-        <p className="text-gray-600 text-sm leading-relaxed mb-4">
-          You can choose either a package of five (5) or fifteen (15) two-hour
-          supervised practice sessions. A personalized improvement plan will be
-          developed for each student based on his or her goals, ability and
-          commitment level. The plan includes: prioritizing skills that still
-          need development, planned practices and drills, on-course strategy and
-          management, and monitoring results.
-        </p>
+        {description && description.trim() !== "" ? (
+          <SafeHTML
+            html={description}
+            className="text-gray-700 text-sm leading-relaxed space-y-2 mb-4"
+          />
+        ) : (
+          <>
+            <p className="text-gray-700 text-sm leading-relaxed mb-2">
+              Our <strong>Junior Developmental Series</strong> is designed for
+              intermediate to advanced junior golfers looking to expand their golf
+              skills and improve on-course play, and for those golfers who aspire to
+              play or are already playing competitive golf.
+            </p>
+            <p className="text-gray-600 text-sm leading-relaxed mb-4">
+              The <strong>Junior Developmental Series</strong> builds on principles
+              learned in <strong>Junior Beginner Series</strong> with a personalized
+              improvement plan based on each student&apos;s goals, ability, and
+              commitment level.
+            </p>
+          </>
+        )}
 
         <ProgramPurchaseSection
           programId={programId}
@@ -93,7 +108,9 @@ export function DevelopmentalSeriesCard({
               id: s.id,
               name: s.name,
               startDate,
-              isBooked: (s as ProgramSession & { isBooked?: boolean }).isBooked,
+              isBooked: s.isBooked,
+              spotsRemaining:
+                s.spotsRemaining ?? Math.max(0, s.capacity - s.enrolledCount),
               schedule,
             };
           })}

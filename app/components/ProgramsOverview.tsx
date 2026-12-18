@@ -1,7 +1,9 @@
 import Link from "next/link";
 import Image from "next/image";
+import { formatInTimeZone } from "date-fns-tz";
 import { Button } from "@/components/ui/button";
 import pgaOfAmerica from "@/public/adult_private_instruction.webp";
+import usKidsGolf from "@/public/us_kids_golf.webp";
 import { getProgramVisibility } from "@/db/queries/programs";
 import { buildVisibilityIndex } from "@/lib/program-catalog";
 
@@ -11,12 +13,13 @@ export default async function ProgramsOverview() {
   const adultHref = firstActiveHref("adult");
   const juniorHref = firstActiveHref("junior");
   const showOpenPractice = isHrefActive("/adult-programs/open-practice");
+  const seasonYear = formatInTimeZone(new Date(), "America/New_York", "yyyy");
   return (
     <section className="bg-white py-16 md:py-24">
       <div className="container mx-auto max-w-6xl px-4">
         <div className="mb-12 text-center md:mb-16">
           <h2 className="text-xl font-bold uppercase tracking-wide text-neutral-800 md:text-2xl">
-            2026 Golf Season Programs Are Now Open for Registration
+            {seasonYear} Golf Season Programs Are Now Open for Registration
           </h2>
           <p className="mt-4 text-sm text-neutral-600 md:text-base">
             Call or text Paul Toski at{" "}
@@ -37,7 +40,7 @@ export default async function ProgramsOverview() {
                 Junior Golf Camps
               </h3>
               <p className="mb-4 leading-relaxed text-neutral-600">
-                Junior Golf Camps for the 2026 season at Sanctuary Lake Golf
+                Junior Golf Camps for the {seasonYear} season at Sanctuary Lake Golf
                 Course can be found through the PGA Coach website (use the link
                 below). Ryan Schudlich is taking over the program after working
                 with Toski Golf Academy over the past few seasons. Camps will
@@ -49,7 +52,7 @@ export default async function ProgramsOverview() {
                 rel="noopener noreferrer"
                 className="font-medium text-golf-orange transition-colors hover:text-golf-orange/80"
               >
-                2026 Camp Information
+                {seasonYear} Camp Information
               </a>
             </div>
 
@@ -60,10 +63,10 @@ export default async function ProgramsOverview() {
 
               <div className="mb-8">
                 <h4 className="mb-2 font-semibold text-neutral-800">
-                  2026 Adult Programs
+                  {seasonYear} Adult Programs
                 </h4>
                 <p className="mb-2 leading-relaxed text-neutral-600">
-                  Registration is open for the 2026 season.
+                  Registration is open for the {seasonYear} season.
                   <br />
                   Programs will begin in April.
                 </p>
@@ -83,7 +86,7 @@ export default async function ProgramsOverview() {
                   Open Practice Schedule
                 </h4>
                 <p className="mb-2 leading-relaxed text-neutral-600">
-                  Schedule for 2026 will be posted in April
+                  Schedule for {seasonYear} will be posted in April
                   <br />
                   Sanctuary Lake Golf Course, Troy
                 </p>
@@ -102,10 +105,10 @@ export default async function ProgramsOverview() {
                 Junior Programs
               </h3>
               <h4 className="mb-2 font-semibold text-neutral-800">
-                2026 Junior Programs
+                {seasonYear} Junior Programs
               </h4>
               <p className="mb-2 leading-relaxed text-neutral-600">
-                Registration is open for the 2026 season.
+                Registration is open for the {seasonYear} season.
                 <br />
                 Programs will begin in April.
               </p>
@@ -141,15 +144,17 @@ export default async function ProgramsOverview() {
                 src={pgaOfAmerica}
                 alt="PGA of America Member"
                 fill
+                sizes="(max-width: 767px) 128px, 160px"
                 className="object-contain"
               />
             </div>
 
             <div className="relative h-32 w-32 shrink-0 md:h-40 md:w-40">
               <Image
-                src="/us_kids_golf.webp"
+                src={usKidsGolf}
                 alt="U.S. Kids Golf Certified Coach"
                 fill
+                sizes="(max-width: 767px) 128px, 160px"
                 className="object-contain"
               />
             </div>
@@ -159,6 +164,7 @@ export default async function ProgramsOverview() {
                 src="/titleist.webp"
                 alt="Titleist"
                 fill
+                sizes="(max-width: 767px) 128px, 192px"
                 className="object-contain"
               />
             </div>
@@ -168,6 +174,7 @@ export default async function ProgramsOverview() {
                 src="/trackman.webp"
                 alt="Trackman"
                 fill
+                sizes="(max-width: 767px) 128px, 192px"
                 className="object-contain"
               />
             </div>

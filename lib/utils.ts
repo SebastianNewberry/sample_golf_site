@@ -81,3 +81,16 @@ export function formatPrice(value: string | number): string {
     maximumFractionDigits: 2,
   });
 }
+
+/**
+ * Formats a raw 12-character gift card code as XXXX-XXXX-XXXX for display.
+ */
+export function formatGiftCardCode(raw: string): string {
+  const clean = raw.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 12);
+  const parts = [
+    clean.slice(0, 4),
+    clean.slice(4, 8),
+    clean.slice(8, 12),
+  ].filter(Boolean);
+  return parts.join("-");
+}

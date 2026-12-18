@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -36,17 +36,26 @@ export function ProgramCalendar({
   events,
   maxHeight = "400px",
 }: ProgramCalendarProps) {
-  const [currentDate, setCurrentDate] = useState(new Date());
+  // Start on the current month in Eastern time so the server render (UTC) and
+  // the browser agree (avoids a month flip on month-end evenings).
+  const [currentDate, setCurrentDate] = useState(() => {
+    const [y, m] = new Date()
+      .toLocaleDateString("en-CA", { timeZone: "America/New_York" })
+      .split("-")
+      .map(Number);
+    return new Date(y, m - 1, 1);
+  });
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(
     null,
   );
+  const lastPointerTypeRef = useRef<string>("mouse");
   const [hoveredEvent, setHoveredEvent] = useState<CalendarEvent | null>(null);
   const [tooltipPosition, setTooltipPosition] = useState({ x: 0, y: 0 });
   const [expandedDays, setExpandedDays] = useState<Set<number>>(new Set());
   const router = useRouter();
 
-  // The event to display in the tooltip (only on hover for desktop)
-  const tooltipEvent = hoveredEvent;
+  // The event to display in the tooltip (supports desktop hover and touchscreen tap)
+  const tooltipEvent = hoveredEvent ?? selectedEvent;
 
   // Get days in month
   const daysInMonth = useMemo(() => {
@@ -77,6 +86,8 @@ export function ProgramCalendar({
   // Navigate to previous month (set day to 1 first to avoid day-31 month-skipping bug)
   const previousMonth = () => {
     setExpandedDays(new Set());
+    setSelectedEvent(null);
+    setHoveredEvent(null);
     setCurrentDate(
       (prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1),
     );
@@ -85,6 +96,8 @@ export function ProgramCalendar({
   // Navigate to next month (set day to 1 first to avoid day-31 month-skipping bug)
   const nextMonth = () => {
     setExpandedDays(new Set());
+    setSelectedEvent(null);
+    setHoveredEvent(null);
     setCurrentDate(
       (prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1),
     );
@@ -103,7 +116,7 @@ export function ProgramCalendar({
   };
 
   // Generate calendar days
-  const calendarDays = [];
+  const calendarDays: Array<number | null> = [];
   for (let i = 0; i < firstDayOfMonth; i++) {
     calendarDays.push(null); // Empty cells for padding
   }
@@ -134,6 +147,7 @@ export function ProgramCalendar({
   ) => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const tooltipWidth = 320;
+    const tooltipEstimatedHeight = 220;
     const padding = 16;
 
     let x = rect.left;
@@ -141,12 +155,17 @@ export function ProgramCalendar({
       x = Math.max(padding, window.innerWidth - tooltipWidth - padding);
     }
 
+    let y = rect.bottom + 8;
+    if (y + tooltipEstimatedHeight > window.innerHeight - padding) {
+      y = Math.max(padding, rect.top - tooltipEstimatedHeight - 8);
+    }
+
     // If same event is already selected, deselect
     if (selectedEvent?.id === event.id) {
       setSelectedEvent(null);
     } else {
       setSelectedEvent(event);
-      setTooltipPosition({ x, y: rect.bottom + 8 });
+      setTooltipPosition({ x, y });
     }
   };
 
@@ -154,9 +173,10 @@ export function ProgramCalendar({
     <div
       className="bg-white rounded-xl shadow-sm overflow-hidden"
       onClick={(e) => {
-        // Clear selection when clicking outside of events
+        // Clear selection and hover tooltip when clicking outside of events
         if (!(e.target as HTMLElement).closest("[data-calendar-event]")) {
           setSelectedEvent(null);
+          setHoveredEvent(null);
         }
       }}
     >
@@ -198,7 +218,7 @@ export function ProgramCalendar({
       >
         {calendarDays.map((day, index) => {
           const dayEvents = day ? getEventsForDate(day) : [];
-          const isExpanded = expandedDays.has(day);
+          const isExpanded = day !== null && expandedDays.has(day);
           const visibleEvents = isExpanded ? dayEvents : dayEvents.slice(0, 3);
 
           return (
@@ -219,21 +239,53 @@ export function ProgramCalendar({
                     {visibleEvents.map((event) => (
                       <div
                         key={event.id}
+                        role="button"
+                        tabIndex={0}
                         data-calendar-event
-                        className="text-[10px] px-1 py-0.5 rounded text-white truncate cursor-pointer hover:opacity-80 transition-all hover:shadow-md relative mb-1"
+                        className="text-[10px] px-1 py-0.5 rounded text-white truncate cursor-pointer hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-green-600 transition-all hover:shadow-md relative mb-1"
                         style={{ backgroundColor: event.color }}
+                        onPointerDown={(e) => {
+                          lastPointerTypeRef.current = e.pointerType;
+                        }}
                         onClick={(e) => {
                           e.stopPropagation();
+                          const isTouch = lastPointerTypeRef.current !== "mouse";
+                          if (isTouch) {
+                            // First tap on tablet/touchscreen shows tooltip details; second tap navigates
+                            if (selectedEvent?.id === event.id && event.url) {
+                              router.push(event.url);
+                            } else {
+                              handleEventInteraction(event, e);
+                            }
+                            return;
+                          }
                           if (event.url) {
                             router.push(event.url);
                           } else {
                             handleEventInteraction(event, e);
                           }
                         }}
-                        onMouseEnter={(e) => {
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (event.url) {
+                              router.push(event.url);
+                            } else {
+                              setSelectedEvent((prev) =>
+                                prev?.id === event.id ? null : event,
+                              );
+                            }
+                          } else if (e.key === "Escape") {
+                            setHoveredEvent(null);
+                            setSelectedEvent(null);
+                          }
+                        }}
+                        onFocus={(e) => {
                           setHoveredEvent(event);
                           const rect = e.currentTarget.getBoundingClientRect();
                           const tooltipWidth = 320;
+                          const tooltipEstimatedHeight = 220;
                           const padding = 16;
                           let x = rect.left;
                           if (x + tooltipWidth > window.innerWidth) {
@@ -242,7 +294,42 @@ export function ProgramCalendar({
                               window.innerWidth - tooltipWidth - padding,
                             );
                           }
-                          setTooltipPosition({ x, y: rect.bottom + 8 });
+                          let y = rect.bottom + 8;
+                          if (y + tooltipEstimatedHeight > window.innerHeight - padding) {
+                            y = Math.max(
+                              padding,
+                              rect.top - tooltipEstimatedHeight - 8,
+                            );
+                          }
+                          setTooltipPosition({ x, y });
+                        }}
+                        onBlur={() => {
+                          setHoveredEvent((prev) =>
+                            prev?.id === event.id ? null : prev,
+                          );
+                        }}
+                        onMouseEnter={(e) => {
+                          if (lastPointerTypeRef.current === "touch") return;
+                          setHoveredEvent(event);
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const tooltipWidth = 320;
+                          const tooltipEstimatedHeight = 220;
+                          const padding = 16;
+                          let x = rect.left;
+                          if (x + tooltipWidth > window.innerWidth) {
+                            x = Math.max(
+                              padding,
+                              window.innerWidth - tooltipWidth - padding,
+                            );
+                          }
+                          let y = rect.bottom + 8;
+                          if (y + tooltipEstimatedHeight > window.innerHeight - padding) {
+                            y = Math.max(
+                              padding,
+                              rect.top - tooltipEstimatedHeight - 8,
+                            );
+                          }
+                          setTooltipPosition({ x, y });
                         }}
                         onMouseLeave={() => {
                           setHoveredEvent(null);
@@ -326,64 +413,70 @@ export function ProgramCalendar({
                       <div
                         key={event.id}
                         data-calendar-event
-                        className="flex items-start gap-2 p-2 rounded-lg hover:bg-gray-50 transition-colors cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          // Toggle inline detail on mobile
-                          if (selectedEvent?.id === event.id) {
-                            setSelectedEvent(null);
-                          } else {
-                            setSelectedEvent(event);
-                          }
-                        }}
+                        className="rounded-lg hover:bg-gray-50 transition-colors"
                       >
-                        <div
-                          className="w-2.5 h-2.5 rounded-full flex-shrink-0 mt-1"
-                          style={{ backgroundColor: event.color }}
-                        />
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold text-gray-800 truncate">
-                            {event.title}
-                          </p>
-                          {event.startTime && (
-                            <p className="text-xs text-gray-500 flex items-center gap-1">
-                              <Clock size={12} className="shrink-0" />
-                              <span>
-                                {event.endTime
-                                  ? `${event.startTime} - ${event.endTime}`
-                                  : event.startTime}
-                              </span>
+                        <button
+                          type="button"
+                          aria-expanded={selectedEvent?.id === event.id}
+                          className="w-full flex items-start gap-2 p-2 text-left rounded-lg focus:outline-none focus:ring-2 focus:ring-green-600 cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (selectedEvent?.id === event.id) {
+                              setSelectedEvent(null);
+                            } else {
+                              setSelectedEvent(event);
+                            }
+                          }}
+                        >
+                          <div
+                            className="w-2.5 h-2.5 rounded-full flex-shrink-0 mt-1"
+                            style={{ backgroundColor: event.color }}
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-semibold text-gray-800 truncate">
+                              {event.title}
                             </p>
-                          )}
-                          {event.sessionName && (
-                            <p className="text-xs text-gray-400">
-                              {event.sessionName}
-                            </p>
-                          )}
-                          {/* Inline detail for mobile */}
-                          {selectedEvent?.id === event.id && (
-                            <div className="mt-2 ml-1 space-y-2 border-l-2 border-gray-200 pl-3 text-xs text-gray-600">
-                              {event.programDescription && (
-                                <SafeHTML
-                                  html={event.programDescription}
-                                  className="line-clamp-4 leading-relaxed text-gray-500 [&_*]:inline"
+                            {event.startTime && (
+                              <p className="text-xs text-gray-500 flex items-center gap-1">
+                                <Clock size={12} className="shrink-0" />
+                                <span>
+                                  {event.endTime
+                                    ? `${event.startTime} - ${event.endTime}`
+                                    : event.startTime}
+                                </span>
+                              </p>
+                            )}
+                            {event.sessionName && (
+                              <p className="text-xs text-gray-400">
+                                {event.sessionName}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                        {/* Inline detail for mobile — sibling of toggle button so <Link> is not nested inside interactive control */}
+                        {selectedEvent?.id === event.id && (
+                          <div className="px-2 pb-2 ml-5 space-y-2 border-l-2 border-gray-200 pl-3 text-xs text-gray-600">
+                            {event.programDescription && (
+                              <SafeHTML
+                                html={event.programDescription}
+                                className="line-clamp-4 leading-relaxed text-gray-500 [&_*]:inline"
+                              />
+                            )}
+                            {event.url && (
+                              <Link
+                                href={event.url}
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center font-medium text-orange-600 transition-colors hover:text-orange-700 group"
+                              >
+                                View Program Details
+                                <ChevronRightIcon
+                                  size={14}
+                                  className="ml-1 transition-transform group-hover:translate-x-1"
                                 />
-                              )}
-                              {event.url && (
-                                <Link
-                                  href={event.url}
-                                  className="flex items-center font-medium text-orange-600 transition-colors hover:text-orange-700 group"
-                                >
-                                  View Program Details
-                                  <ChevronRightIcon
-                                    size={14}
-                                    className="ml-1 transition-transform group-hover:translate-x-1"
-                                  />
-                                </Link>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                              </Link>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -399,21 +492,21 @@ export function ProgramCalendar({
         <h4 className="text-sm font-bold text-gray-800 mb-2">Legend</h4>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="flex items-center gap-2">
-            <div className="w-4 h-4 rounded bg-[#f97316]" />
+            <div className="w-4 h-4 rounded bg-[#f97316] shrink-0" />
             <span className="text-xs text-gray-700">Adult Programs</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-4 h-4 rounded bg-[#ea580c]" />
+            <div className="w-4 h-4 rounded bg-[#ea580c] shrink-0" />
             <span className="text-xs text-gray-700">
               Adult Private Instruction
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-4 h-4 rounded bg-[#22c55e]" />
+            <div className="w-4 h-4 rounded bg-[#22c55e] shrink-0" />
             <span className="text-xs text-gray-700">Junior Programs</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-4 h-4 rounded bg-[#15803d]" />
+            <div className="w-4 h-4 rounded bg-[#15803d] shrink-0" />
             <span className="text-xs text-gray-700">
               Junior Private Instruction
             </span>

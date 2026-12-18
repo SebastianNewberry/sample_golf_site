@@ -5,7 +5,7 @@ import { GetGolfReadyLevel2Client } from "./GetGolfReadyLevel2Client";
 import { AdultProgramPageWrapper } from "@/app/components/AdultProgramPageWrapper";
 import { ProgramFeaturesAndDetails } from "@/app/components/ProgramFeaturesAndDetails";
 import { parseSchedule } from "@/lib/session-schedule";
-import type { ProgramSession } from "@/db/schema";
+import type { ProgramSession } from "@/lib/program-types";
 
 interface GetGolfReadyLevel2PageClientProps {
   imageUrl?: string | undefined;
@@ -61,7 +61,9 @@ export function GetGolfReadyLevel2PageClient({
                 id: s.id,
                 name: s.name,
                 startDate,
-                isBooked: (s as ProgramSession & { isBooked?: boolean }).isBooked,
+                isBooked: s.isBooked,
+                spotsRemaining:
+                  s.spotsRemaining ?? Math.max(0, s.capacity - s.enrolledCount),
                 schedule,
               };
             })}

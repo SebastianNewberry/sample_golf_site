@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useCart } from "./CartContext";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
-import { Trash2, ShoppingCart, ArrowRight } from "lucide-react";
+import { Trash2, ArrowRight } from "lucide-react";
 import {
   Tooltip,
   TooltipContent,
@@ -18,23 +18,11 @@ import {
   cartItemLineTotal,
   getCartItemOnCourseLimits,
 } from "@/lib/pricing-options";
-
-// Re-using the program image map (simplified for popup)
-const PROGRAM_IMAGE_MAP: Record<string, string> = {
-  // Adult Programs
-  "583078c5-6e1f-40fc-a1a0-8c1cc88a6d7b": "/golf_ready_level1.webp",
-  "eb15499e-b573-4027-a2dc-1335bc7613b1": "/golf_ready_level2.webp",
-  "9bc2b2b7-2774-4971-b469-4ce2a8d3a707": "/adult_short_game.webp",
-  "9160a3a8-a652-4ddf-a13f-298336168e04": "/golf_for_women.webp",
-  "f89b62ee-ffda-421d-a525-8bd2a580f24e": "/adult_private_instruction.webp",
-  "0dc3ac70-8346-44c4-9ef6-b638ccbb9082": "/adult_open_practice.webp",
-
-  // Junior Programs
-  "0284e4eb-fd96-4626-9009-272b7d985d88": "/junior_beginner_series.webp",
-  "cc6a73ca-95fb-4acb-be01-6cee4ce44475": "/junior_development_series.gif",
-  "8102629d-9ec3-4034-beca-16683db482f2": "/junior_golf_camp.webp",
-  "754bf4be-0ef6-4123-b5ff-b107e03c2f10": "/junior_private_instruction.webp",
-};
+import {
+  PROGRAM_IMAGES,
+  resolveProgramImage,
+  shouldContainProgramImage,
+} from "@/lib/program-images";
 
 interface CartPopupProps {
   isOpen?: boolean;
@@ -42,10 +30,27 @@ interface CartPopupProps {
 }
 
 export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
-  const { items, itemCount, total, updateQuantity, removeItem } = useCart();
+  const { items, itemCount, total, updateQuantity, removeItem, isMutating } =
+    useCart();
+  const [popupError, setPopupError] = useState<string | null>(null);
 
   // Get items in reverse order (newest first)
   const recentItems = [...items].reverse();
+
+  const hasUnavailableItems = items.some((item) => {
+    const isSeries = item.program
+      ? item.program.schedulingType === "series"
+      : item.programId === "cc6a73ca-95fb-4acb-be01-6cee4ce44475";
+    if (item.availability && !item.availability.isAvailable) return true;
+    if (typeof item.availability?.maxQuantity === "number") {
+      return item.availability.maxQuantity === 0 || item.quantity > item.availability.maxQuantity;
+    }
+    if (item.session && !isSeries) {
+      const maxAvail = Math.max(0, item.session.capacity - (item.session.enrolledCount ?? 0));
+      return maxAvail === 0 || item.quantity > maxAvail;
+    }
+    return false;
+  });
 
   // Handle quantity updates inside popup
   const handleUpdateQuantity = (
@@ -61,8 +66,9 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
     if (!item) return;
 
     const isSeries =
-      item.program?.schedulingType === "series" ||
-      item.programId === "cc6a73ca-95fb-4acb-be01-6cee4ce44475";
+      item.program
+      ? item.program.schedulingType === "series"
+      : item.programId === "cc6a73ca-95fb-4acb-be01-6cee4ce44475";
     const isPrivateInstruction =
       !isSeries &&
       (item.program?.schedulingType === "appointment" ||
@@ -96,12 +102,20 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
       return;
     }
 
-    if (newQty > 0) void updateQuantity(itemId, newQty);
+    if (newQty > 0) {
+      setPopupError(null);
+      void updateQuantity(itemId, newQty).then((res) => {
+        if (res && !res.success && res.error) {
+          setPopupError(res.error);
+        }
+      });
+    }
   };
 
   const handleRemoveItem = (e: React.MouseEvent, itemId: string) => {
     e.preventDefault();
     e.stopPropagation();
+    setPopupError(null);
     removeItem(itemId);
   };
 
@@ -118,9 +132,19 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
           >
             {/* Items List */}
             <div className="max-h-[450px] md:max-h-[500px] overflow-y-auto pt-2">
+              {popupError && (
+                <div className="mx-3 mb-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+                  {popupError}
+                </div>
+              )}
               {recentItems.map((item) => {
                 const programImage =
-                  item.program?.imageUrl || PROGRAM_IMAGE_MAP[item.programId];
+                  resolveProgramImage(item.program?.imageUrl, item.programId) ||
+                  PROGRAM_IMAGES.heroImage;
+                const isContainImage = shouldContainProgramImage(
+                  item.program?.imageUrl,
+                  item.programId,
+                );
 
                 // Compact session info
                 let sessionInfo = "";
@@ -145,8 +169,9 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
 
                 // Distinguish Series vs Private Instruction vs Group Session
                 const isSeries =
-                  item.program?.schedulingType === "series" ||
-                  item.programId === "cc6a73ca-95fb-4acb-be01-6cee4ce44475";
+                  item.program
+                  ? item.program.schedulingType === "series"
+                  : item.programId === "cc6a73ca-95fb-4acb-be01-6cee4ce44475";
                 const isPrivateInstruction =
                   !isSeries &&
                   (item.program?.schedulingType === "appointment" ||
@@ -191,13 +216,24 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                     >
                       <Trash2 size={14} />
                     </button>
-                    <div className="relative h-12 w-12 flex-shrink-0 overflow-hidden rounded-md bg-gray-100 md:h-16 md:w-16">
+                    <div
+                      className={`relative h-12 w-12 flex-shrink-0 overflow-hidden rounded-md md:h-16 md:w-16 ${
+                        isContainImage
+                          ? "bg-white border border-gray-100"
+                          : "bg-gray-100"
+                      }`}
+                    >
                       <Image
-                        src={programImage || "/placeholder.png"}
+                        src={programImage}
                         alt={item.program?.name || "Program"}
                         fill
-                        className="object-contain"
-                        sizes="64px"
+                        quality={95}
+                        className={
+                          isContainImage
+                            ? "object-contain p-0.5"
+                            : "object-cover"
+                        }
+                        sizes="640px"
                       />
                     </div>
                     <div className="flex-1 min-w-0">
@@ -220,8 +256,13 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                         </div>
                       </div>
 
-                      <div className="flex items-end justify-between mt-3">
-                        <div className="flex items-center gap-2 border border-gray-200 rounded-md bg-white">
+                      <div className="flex items-end justify-between mt-3 select-none">
+                        <div
+                          className="flex items-center gap-2 border border-gray-200 rounded-md bg-white"
+                          onMouseDown={(e) => {
+                            if (e.detail > 1) e.preventDefault();
+                          }}
+                        >
                           {(() => {
                             const minQuantity = isPrivateInstruction
                               ? playerLimits.min
@@ -229,28 +270,37 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                             const isAtMinimum = item.quantity <= minQuantity;
 
                             return isAtMinimum ? (
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <span
-                                    tabIndex={0}
-                                    className="inline-flex cursor-not-allowed"
-                                  >
-                                    <button
-                                      disabled
-                                      className="w-6 h-6 flex items-center justify-center text-gray-500 opacity-50 pointer-events-none"
+                              minQuantity > 1 ? (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span
+                                      tabIndex={0}
+                                      className="inline-flex cursor-not-allowed"
                                     >
-                                      -
-                                    </button>
-                                  </span>
-                                </TooltipTrigger>
-                                <TooltipContent side="bottom">
-                                  <p>
-                                    {isPrivateInstruction
-                                      ? `Minimum ${minQuantity} player${minQuantity !== 1 ? "s" : ""} for this package`
-                                      : "Minimum 1 player for this package"}
-                                  </p>
-                                </TooltipContent>
-                              </Tooltip>
+                                      <button
+                                        disabled
+                                        className="w-6 h-6 flex items-center justify-center text-gray-500 opacity-50 pointer-events-none"
+                                      >
+                                        -
+                                      </button>
+                                    </span>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="bottom">
+                                    <p>
+                                      {`Minimum ${minQuantity} golfers for this package`}
+                                    </p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              ) : (
+                                <span className="inline-flex cursor-not-allowed">
+                                  <button
+                                    disabled
+                                    className="w-6 h-6 flex items-center justify-center text-gray-500 opacity-50 pointer-events-none"
+                                  >
+                                    -
+                                  </button>
+                                </span>
+                              )
                             ) : (
                               <button
                                 onClick={(e) =>
@@ -267,7 +317,7 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                             );
                           })()}
                           <span className="text-xs font-medium min-w-[3rem] text-center whitespace-nowrap px-2">
-                            {item.quantity} Player
+                            {item.quantity} Golfer
                             {item.quantity !== 1 ? "s" : ""}
                           </span>
                           {(() => {
@@ -305,7 +355,7 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                                   <TooltipContent side="bottom">
                                     <p>
                                       {isFixedPrivatePackage
-                                        ? "Player count is fixed for this package"
+                                        ? "Golfer count is fixed for this package"
                                         : "Session capacity reached"}
                                     </p>
                                   </TooltipContent>
@@ -351,27 +401,50 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
               </div>
 
               <div className="space-y-2">
-                <Link
-                  href="/checkout"
-                  className="block"
-                  onClick={() => setIsOpen && setIsOpen(false)}
-                >
-                  <Button className="w-full bg-orange-500 enabled:hover:bg-orange-600 text-white shadow-sm cursor-pointer h-8 md:h-9 text-xs md:text-sm">
-                    Checkout <ArrowRight size={14} className="ml-1" />
-                  </Button>
-                </Link>
-                <Link
-                  href="/cart"
-                  className="block"
-                  onClick={() => setIsOpen && setIsOpen(false)}
-                >
+                {hasUnavailableItems ? (
+                  <>
+                    <p className="text-xs text-red-600 font-medium text-center">
+                      Some items are unavailable. Review your cart before checkout.
+                    </p>
+                    <Button
+                      disabled
+                      className="w-full bg-gray-300 text-gray-500 h-8 md:h-9 text-xs md:text-sm cursor-not-allowed"
+                    >
+                      Checkout <ArrowRight size={14} className="ml-1" />
+                    </Button>
+                  </>
+                ) : isMutating ? (
                   <Button
-                    variant="outline"
-                    className="w-full border-green-600 bg-green-50 text-green-700 enabled:hover:bg-green-200 enabled:hover:border-green-700 enabled:hover:text-green-700 cursor-pointer h-8 md:h-9 text-xs md:text-sm border-2"
+                    disabled
+                    className="w-full bg-gray-300 text-gray-500 h-8 md:h-9 text-xs md:text-sm cursor-not-allowed"
+                  >
+                    Updating Cart...
+                  </Button>
+                ) : (
+                  <Button
+                    asChild
+                    className="w-full bg-orange-500 hover:bg-orange-600 text-white shadow-sm cursor-pointer h-8 md:h-9 text-xs md:text-sm"
+                  >
+                    <Link
+                      href="/checkout"
+                      onClick={() => setIsOpen && setIsOpen(false)}
+                    >
+                      Checkout <ArrowRight size={14} className="ml-1" />
+                    </Link>
+                  </Button>
+                )}
+                <Button
+                  asChild
+                  variant="outline"
+                  className="w-full border-green-600 bg-green-50 text-green-700 hover:bg-green-200 hover:border-green-700 hover:text-green-700 cursor-pointer h-8 md:h-9 text-xs md:text-sm border-2"
+                >
+                  <Link
+                    href="/cart"
+                    onClick={() => setIsOpen && setIsOpen(false)}
                   >
                     View Cart
-                  </Button>
-                </Link>
+                  </Link>
+                </Button>
               </div>
             </div>
           </motion.div>

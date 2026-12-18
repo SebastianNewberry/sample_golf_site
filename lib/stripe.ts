@@ -1,3 +1,5 @@
+import "server-only";
+
 import Stripe from 'stripe';
 
 // Initialize Stripe with the secret key from environment variables

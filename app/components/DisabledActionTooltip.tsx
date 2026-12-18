@@ -55,9 +55,11 @@ export function DisabledActionTooltip({
         <TooltipTrigger asChild>
           <div
             ref={containerRef}
+            tabIndex={reason ? 0 : undefined}
             className={cn(
               "w-full",
-              reason && "cursor-not-allowed",
+              reason &&
+                "cursor-not-allowed rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-600 focus-visible:ring-offset-1",
               className,
             )}
             onPointerEnter={(e) => {
@@ -90,7 +92,15 @@ export function DisabledActionTooltip({
           </div>
         </TooltipTrigger>
         {reason && (
-          <TooltipContent side="bottom" className="pointer-events-none">
+          <TooltipContent
+            side="bottom"
+            className="pointer-events-none"
+            onEscapeKeyDown={() => {
+              setHovered(false);
+              setFocused(false);
+              setTapped(false);
+            }}
+          >
             <p>{reason}</p>
           </TooltipContent>
         )}

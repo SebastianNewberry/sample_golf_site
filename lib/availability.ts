@@ -1,4 +1,3 @@
-import { addDays, format, isSameDay, startOfDay } from "date-fns";
 
 export interface AvailabilityRule {
   dayOfWeek: number; // 0-6
@@ -104,8 +103,14 @@ export const toESTTimeString = (date: Date) => {
 
 export function extractBookedSessions(sessions: any[]): BookedSession[] {
   return sessions.flatMap((s) => {
-    const sched =
-      typeof s.schedule === "string" ? JSON.parse(s.schedule) : s.schedule;
+    let sched = s.schedule;
+    if (typeof sched === "string") {
+      try {
+        sched = JSON.parse(sched);
+      } catch {
+        sched = null;
+      }
+    }
 
     if (Array.isArray(sched) && sched.length > 0) {
       return sched.map((slot: any) => {
@@ -119,15 +124,41 @@ export function extractBookedSessions(sessions: any[]): BookedSession[] {
         };
       });
     } else {
-      // If no schedule JSON, assume the session date/time itself is the booking
-      // Convert UTC timestamps to EST "HH:mm" strings
-      return [
-        {
-          date: s.startDate, // UTC Date object
-          startTime: toESTTimeString(new Date(s.startDate)),
-          endTime: toESTTimeString(new Date(s.endDate)),
-        },
-      ];
+      // If no schedule JSON, expand across every NY calendar day spanned by [startDate, endDate]
+      const startDt = new Date(s.startDate);
+      const endDt = new Date(s.endDate);
+      const startDay = startDt.toLocaleDateString("en-CA", {
+        timeZone: "America/New_York",
+      });
+      const endDay = endDt.toLocaleDateString("en-CA", {
+        timeZone: "America/New_York",
+      });
+      const startHHMM = toESTTimeString(startDt);
+      const endHHMM = toESTTimeString(endDt);
+
+      if (startDay === endDay) {
+        return [{ date: startDt, startTime: startHHMM, endTime: endHHMM }];
+      }
+
+      const spans: BookedSession[] = [];
+      let cursor = new Date(`${startDay}T12:00:00Z`);
+      const last = new Date(`${endDay}T12:00:00Z`);
+      let safety = 0;
+      while (cursor <= last && safety < 366) {
+        const curDay = cursor.toISOString().split("T")[0];
+        // Ending exactly at midnight leaves nothing on the final day
+        if (curDay === endDay && endHHMM === "00:00") break;
+        spans.push({
+          date: new Date(`${curDay}T12:00:00Z`),
+          startTime: curDay === startDay ? startHHMM : "00:00",
+          endTime: curDay === endDay ? endHHMM : "23:59",
+        });
+        // Plain UTC day steps: addDays() uses the runtime's local time and can
+        // drift an hour across a DST change, ending the loop a day early.
+        cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
+        safety++;
+      }
+      return spans;
     }
   });
 }
@@ -185,10 +216,15 @@ export function filterAvailableSlots(
     // Find bookings for this day (Converting booking date to EST)
     const dayBookings = bookedSessions
       .filter((b) => toESTDateString(b.date) === slotDateKey)
-      .map((b) => ({
-        start: toMinutes(b.startTime),
-        end: toMinutes(b.endTime),
-      }))
+      .map((b) => {
+        const start = toMinutes(b.startTime);
+        let end = toMinutes(b.endTime);
+        // A block ending at midnight ("00:00") runs to the end of the day
+        // (a zero-length block, e.g. 00:00-00:00, blocks nothing)
+        if (end < start) end = 24 * 60;
+        return { start, end };
+      })
+      .filter((b) => b.end > b.start)
       .sort((a, b) => a.start - b.start);
 
     // Subtract bookings from this slot

@@ -2,38 +2,115 @@
 
 import React, { useState } from "react";
 import { Tag, Gift, Loader2, XIcon } from "lucide-react";
-import { formatPrice } from "@/lib/utils";
+import { formatGiftCardCode, formatPrice } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { validateDiscountCode } from "@/app/actions/gift-cards";
-import { useCart } from "./CartContext";
+import {
+  MAX_GIFT_CARDS,
+  useCart,
+  type AppliedDiscount,
+} from "./CartContext";
 
 export function DiscountSection() {
-  const { appliedDiscount, setAppliedDiscount } = useCart();
+  const {
+    appliedPromo,
+    appliedGiftCards,
+    giftCardAllocations,
+    finalTotal,
+    applyDiscount,
+    removeDiscount,
+  } = useCart();
   const [showDiscountInput, setShowDiscountInput] = useState(false);
   const [discountTypeTab, setDiscountTypeTab] = useState<"promo" | "gift_card">("promo");
   const [discountCode, setDiscountCode] = useState("");
   const [discountError, setDiscountError] = useState("");
   const [isApplyingDiscount, setIsApplyingDiscount] = useState(false);
 
-  // Format raw 12-char code as XXXX-XXXX-XXXX for display
-  const formatGiftCardDisplay = (raw: string) => {
-    const clean = raw.replace(/-/g, "").slice(0, 12);
-    const parts = [clean.slice(0, 4), clean.slice(4, 8), clean.slice(8, 12)].filter(Boolean);
-    return parts.join("-");
+  // One promo code + up to MAX_GIFT_CARDS gift cards (while a balance remains to pay)
+  const remainingToPay = finalTotal > 0 && finalTotal < 0.5 ? 0 : finalTotal;
+  const canAddPromo = !appliedPromo;
+  const canAddGiftCard =
+    appliedGiftCards.length < MAX_GIFT_CARDS && remainingToPay > 0;
+  const activeTab: "promo" | "gift_card" =
+    discountTypeTab === "promo" && !canAddPromo
+      ? "gift_card"
+      : discountTypeTab === "gift_card" && !canAddGiftCard
+        ? "promo"
+        : discountTypeTab;
+
+  const hasAnyApplied = Boolean(appliedPromo) || appliedGiftCards.length > 0;
+  const giftCardUsedById = new Map(
+    giftCardAllocations.map((entry) => [entry.card.discountId, entry.amount]),
+  );
+
+  const switchTab = (tab: "promo" | "gift_card") => {
+    setDiscountTypeTab(tab);
+    setDiscountCode("");
+    setDiscountError("");
   };
 
   const handleApplyDiscount = async () => {
-    const rawCode = discountCode.replace(/-/g, "");
-    if (!rawCode.trim()) return;
+    if (isApplyingDiscount) return;
+    const rawCode =
+      activeTab === "gift_card"
+        ? discountCode.replace(/-/g, "").trim()
+        : discountCode.trim();
+    if (!rawCode) return;
+    if (activeTab === "gift_card") {
+      if (rawCode.length < 12) return;
+      const normalized = rawCode.toUpperCase();
+      if (
+        appliedGiftCards.some(
+          (g) => g.code.replace(/-/g, "").toUpperCase() === normalized,
+        )
+      ) {
+        setDiscountError("This gift card is already applied.");
+        return;
+      }
+      if (appliedGiftCards.length >= MAX_GIFT_CARDS) {
+        setDiscountError(`You can use up to ${MAX_GIFT_CARDS} gift cards on one order.`);
+        return;
+      }
+    }
     setIsApplyingDiscount(true);
     setDiscountError("");
 
     try {
-      const rawCode = discountCode.replace(/-/g, "");
-      const result = await validateDiscountCode(rawCode.trim());
+      const result = await validateDiscountCode(rawCode);
       if (result.valid && result.type) {
-        setAppliedDiscount({
+        if (result.type === "gift_card") {
+          const normalizedCode = (result.code || rawCode)
+            .replace(/-/g, "")
+            .toUpperCase();
+          if (
+            appliedGiftCards.some(
+              (g) => g.code.replace(/-/g, "").toUpperCase() === normalizedCode,
+            )
+          ) {
+            setDiscountError("This gift card is already applied.");
+            return;
+          }
+          if (appliedGiftCards.length >= MAX_GIFT_CARDS) {
+            setDiscountError(
+              `You can use up to ${MAX_GIFT_CARDS} gift cards on one order.`,
+            );
+            return;
+          }
+          if (remainingToPay <= 0) {
+            setDiscountError(
+              "Your order total is already $0.00 — no additional gift card is needed.",
+            );
+            return;
+          }
+        } else if (result.type === "promo" && appliedPromo) {
+          setDiscountError(
+            "A promo code is already applied. Remove it first to use a different one.",
+          );
+          return;
+        }
+
+        applyDiscount({
           type: result.type,
           discountId: result.discountId!,
           code: result.code!,
@@ -53,86 +130,130 @@ export function DiscountSection() {
     }
   };
 
-  const handleRemoveDiscount = () => {
-    setAppliedDiscount(null);
+  const handleRemoveDiscount = (
+    type: AppliedDiscount["type"],
+    discountId?: string,
+  ) => {
+    removeDiscount(type, discountId);
     setDiscountCode("");
     setDiscountError("");
   };
 
   return (
-    <div className="w-full">
-      {appliedDiscount ? (
-        <div className="flex items-center justify-between bg-green-50 border border-green-200 rounded-lg px-3 py-2 overflow-hidden">
-          <div className="flex items-center gap-2 overflow-hidden">
-            <Tag className="w-4 h-4 text-green-600 shrink-0" />
-            <div className="truncate">
-              <span className="text-sm font-semibold text-green-700">
-                {appliedDiscount.code}
-              </span>
-              <span className="text-xs text-green-600 ml-1">
-                {appliedDiscount.type === "gift_card"
-                  ? `Gift Card`
-                  : appliedDiscount.discountType === "percentage"
-                    ? `${appliedDiscount.discountValue}% off`
-                    : `$${formatPrice(appliedDiscount.discountValue)} off`}
-              </span>
+    <div className="w-full space-y-2">
+      {appliedPromo && (
+        <div className="flex items-center justify-between gap-2 bg-gray-100 rounded-lg px-3 py-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <Tag className="w-4 h-4 text-gray-500 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-gray-700 break-all">
+                {appliedPromo.code}
+              </div>
+              <div className="text-xs text-gray-500">
+                {appliedPromo.discountType === "percentage"
+                  ? `${appliedPromo.discountValue}% off`
+                  : `$${formatPrice(appliedPromo.discountValue)} off`}
+              </div>
             </div>
           </div>
           <button
-            onClick={handleRemoveDiscount}
-            className="p-1 rounded-full hover:bg-green-100 transition-colors shrink-0"
-            title="Remove discount"
+            type="button"
+            onClick={() => handleRemoveDiscount("promo")}
+            aria-label="Remove promo code"
+            className="p-2 -mr-1 rounded-full hover:bg-gray-200 transition-colors shrink-0 cursor-pointer"
           >
-            <XIcon className="w-3.5 h-3.5 text-green-600" />
+            <XIcon className="w-3.5 h-3.5 text-gray-500" />
           </button>
         </div>
-      ) : (
+      )}
+
+      {appliedGiftCards.map((card) => {
+        const usedAmount = giftCardUsedById.get(card.discountId) ?? 0;
+        const statusText =
+          usedAmount <= 0
+            ? `$${formatPrice(card.discountValue)} balance · Not needed ($0.00 used)`
+            : usedAmount >= card.discountValue
+              ? `Using full $${formatPrice(card.discountValue)} balance`
+              : `Using $${formatPrice(usedAmount)} of $${formatPrice(card.discountValue)} balance`;
+
+        return (
+          <div
+            key={card.discountId}
+            className="flex items-center justify-between gap-2 bg-gray-100 rounded-lg px-3 py-2"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <Gift className="w-4 h-4 text-gray-500 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-gray-700 font-mono tracking-wide">
+                  {formatGiftCardCode(card.code)}
+                </div>
+                <div className="text-xs text-gray-500">{statusText}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleRemoveDiscount("gift_card", card.discountId)}
+              aria-label={`Remove gift card ${formatGiftCardCode(card.code)}`}
+              className="p-2 -mr-1 rounded-full hover:bg-gray-200 transition-colors shrink-0 cursor-pointer"
+            >
+              <XIcon className="w-3.5 h-3.5 text-gray-500" />
+            </button>
+          </div>
+        );
+      })}
+
+      {(canAddPromo || canAddGiftCard) && (
         <div>
           {!showDiscountInput ? (
             <button
+              type="button"
               onClick={() => setShowDiscountInput(true)}
-              className="text-sm text-[hsl(var(--golf-orange))] hover:text-[hsl(var(--golf-orange))]/80 font-medium transition-colors cursor-pointer"
+              className="py-1.5 text-sm text-[hsl(var(--golf-orange))] hover:text-[hsl(var(--golf-orange))]/80 font-medium transition-colors cursor-pointer"
             >
-              Have a gift card or promo code?
+              {!hasAnyApplied
+                ? "Have a gift card or promo code?"
+                : canAddPromo && canAddGiftCard
+                  ? "Add a promo code or another gift card"
+                  : canAddGiftCard
+                    ? appliedGiftCards.length > 0
+                      ? "Add another gift card"
+                      : "Add a gift card"
+                    : "Add a promo code"}
             </button>
           ) : (
             <div className="space-y-4">
-              {/* Tab Switcher */}
-              <div className="flex p-1 bg-gray-100 rounded-lg">
-                <button
-                  onClick={() => {
-                    setDiscountTypeTab("promo");
-                    setDiscountCode("");
-                    setDiscountError("");
-                  }}
-                  className={`cursor-pointer flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-md transition-all ${
-                    discountTypeTab === "promo"
-                      ? "bg-white text-gray-900 shadow-sm"
-                      : "text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  <Tag className="w-3.5 h-3.5" />
-                  Promo Code
-                </button>
-                <button
-                  onClick={() => {
-                    setDiscountTypeTab("gift_card");
-                    setDiscountCode("");
-                    setDiscountError("");
-                  }}
-                  className={`cursor-pointer flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-md transition-all ${
-                    discountTypeTab === "gift_card"
-                      ? "bg-white text-gray-900 shadow-sm"
-                      : "text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  <Gift className="w-3.5 h-3.5" />
-                  Gift Card
-                </button>
-              </div>
+              {/* Tab switcher: only the kinds not applied yet */}
+              {canAddPromo && canAddGiftCard && (
+                <div className="flex p-1 bg-gray-100 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => switchTab("promo")}
+                    className={`cursor-pointer flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-md transition-all ${
+                      activeTab === "promo"
+                        ? "bg-white text-gray-900 shadow-sm"
+                        : "text-gray-500 hover:text-gray-700"
+                    }`}
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    Promo Code
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchTab("gift_card")}
+                    className={`cursor-pointer flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-md transition-all ${
+                      activeTab === "gift_card"
+                        ? "bg-white text-gray-900 shadow-sm"
+                        : "text-gray-500 hover:text-gray-700"
+                    }`}
+                  >
+                    <Gift className="w-3.5 h-3.5" />
+                    Gift Card
+                  </button>
+                </div>
+              )}
 
               <div className="space-y-3 max-w-full min-w-0">
-                {discountTypeTab === "promo" ? (
+                {activeTab === "promo" ? (
                   <div className="flex gap-2 w-full">
                     <Input
                       type="text"
@@ -150,7 +271,7 @@ export function DiscountSection() {
                   <div className="w-full">
                     <Input
                       type="text"
-                      value={formatGiftCardDisplay(discountCode)}
+                      value={formatGiftCardCode(discountCode)}
                       onChange={(e) => {
                         // Strip dashes, keep only alphanumeric, max 12 raw chars
                         const raw = e.target.value.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 12);
@@ -158,7 +279,6 @@ export function DiscountSection() {
                         setDiscountError("");
                       }}
                       placeholder="XXXX-XXXX-XXXX"
-                      maxLength={14} // 12 chars + 2 dashes
                       className="w-full uppercase tracking-[0.25em] font-mono text-center bg-background focus-visible:ring-2 focus-visible:ring-[hsl(var(--golf-orange))]/50 focus-visible:border-[hsl(var(--golf-orange))]"
                       onKeyDown={(e) => e.key === "Enter" && handleApplyDiscount()}
                     />
@@ -173,16 +293,16 @@ export function DiscountSection() {
                     size="sm"
                     onClick={handleApplyDiscount}
                     disabled={
-                      isApplyingDiscount || 
-                      !discountCode.trim() || 
-                      (discountTypeTab === "gift_card" && discountCode.length < 12)
+                      isApplyingDiscount ||
+                      !discountCode.trim() ||
+                      (activeTab === "gift_card" && discountCode.length < 12)
                     }
-                    className="bg-[hsl(var(--golf-orange))] hover:bg-[hsl(var(--golf-orange))]/90 text-xs w-full"
+                    className="bg-[hsl(var(--golf-orange))] enabled:hover:bg-[hsl(var(--golf-orange))]/90 text-xs w-full cursor-pointer"
                   >
                     {isApplyingDiscount ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      `Apply ${discountTypeTab === "promo" ? "Promo Code" : "Gift Card"}`
+                      `Apply ${activeTab === "promo" ? "Promo Code" : "Gift Card"}`
                     )}
                   </Button>
 
@@ -191,6 +311,7 @@ export function DiscountSection() {
                   )}
 
                   <button
+                    type="button"
                     onClick={() => {
                       setShowDiscountInput(false);
                       setDiscountCode("");

@@ -69,6 +69,3 @@ export function getBuyNowButtonClass(disabled: boolean): string {
       : "bg-orange-500 text-white shadow-sm enabled:hover:bg-orange-600 enabled:hover:shadow cursor-pointer"
   }`;
 }
-
-/** @deprecated Use programPageContent */
-export const programPageShell = programPageContent;

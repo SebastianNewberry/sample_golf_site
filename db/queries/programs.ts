@@ -10,8 +10,11 @@ import {
   juniorProgramRegistration,
   seriesSlotEnrollment,
 } from "@/db/schema";
-import { eq, or, like, and, gt, count, not, sql, inArray } from "drizzle-orm";
+import { eq, or, ilike, and, gt, count, not, sql, inArray, asc } from "drizzle-orm";
 import type { ProgramCatalogRecord } from "@/lib/program-catalog-data";
+import { hasSessionStarted, normalizeDateString } from "@/lib/session-schedule";
+import { isSessionOnOrAfterCutoff } from "@/lib/calendar-cutoff";
+import { getCalendarResetCutoffDateKey } from "@/db/queries/site-settings";
 
 export const getProgramVisibility = cache(async () => {
   return db
@@ -24,16 +27,19 @@ export const getProgramVisibility = cache(async () => {
     .from(program);
 });
 
-// Get all programs with their sessions
+// Get all programs with their sessions (filtered by database-configured annual cutoff)
 export async function getProgramsWithSessions(type: "adult" | "junior") {
-  const programs = await db
-    .select()
-    .from(program)
-    .where(and(eq(program.type, type), eq(program.isActive, true)));
+  const [programs, cutoffDateKey] = await Promise.all([
+    db
+      .select()
+      .from(program)
+      .where(and(eq(program.type, type), eq(program.isActive, true))),
+    getCalendarResetCutoffDateKey(),
+  ]);
 
   const programsWithSessions = await Promise.all(
     programs.map(async (p) => {
-      const sessions = await db
+      const rawSessions = await db
         .select()
         .from(programSession)
         .where(
@@ -42,6 +48,10 @@ export async function getProgramsWithSessions(type: "adult" | "junior") {
             eq(programSession.isActive, true),
           ),
         );
+
+      const sessions = rawSessions
+        .filter((s) => isSessionOnOrAfterCutoff(s, cutoffDateKey))
+        .map(toPublicSession);
 
       return {
         ...p,
@@ -74,11 +84,11 @@ export async function getProgramByName(name: string) {
   const results = await db
     .select()
     .from(program)
-    .where(like(program.name, name));
+    .where(ilike(program.name, name));
   return results[0] || null;
 }
 
-// Get a program with its sessions
+// Get a program with its active, sanitized sessions on/after the annual cutoff
 export async function getProgramWithSessions(programId: string) {
   const programData = await getProgramById(programId);
 
@@ -86,10 +96,7 @@ export async function getProgramWithSessions(programId: string) {
     return null;
   }
 
-  const sessions = await db
-    .select()
-    .from(programSession)
-    .where(eq(programSession.programId, programId));
+  const sessions = await getProgramSessions(programId);
 
   return {
     ...programData,
@@ -97,17 +104,89 @@ export async function getProgramWithSessions(programId: string) {
   };
 }
 
-// Get active sessions for a program
+export function sanitizePublicSchedule(schedule: unknown): unknown {
+  let parsed: unknown = schedule;
+  if (typeof schedule === "string") {
+    try {
+      parsed = JSON.parse(schedule);
+    } catch {
+      return schedule;
+    }
+  }
+  if (!Array.isArray(parsed)) return parsed;
+  return parsed.map((entry) => {
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const { googleEventId: _googleEventId, ...rest } = entry as Record<
+        string,
+        unknown
+      >;
+      return rest;
+    }
+    return entry;
+  });
+}
+
+function toPublicSession<
+  T extends {
+    id: string;
+    programId: string;
+    name: string;
+    startDate: Date;
+    endDate: Date;
+    capacity: number;
+    enrolledCount: number;
+    isActive: boolean;
+    schedule: unknown;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+>(session: T) {
+  return {
+    id: session.id,
+    programId: session.programId,
+    name: session.name,
+    startDate: session.startDate,
+    endDate: session.endDate,
+    capacity: session.capacity,
+    enrolledCount: session.enrolledCount,
+    isActive: session.isActive,
+    schedule: sanitizePublicSchedule(session.schedule),
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+  };
+}
+
+// Get active sessions for a program on/after the database-configured annual cutoff
 export async function getProgramSessions(programId: string) {
-  return await db
-    .select()
-    .from(programSession)
-    .where(
-      and(
-        eq(programSession.programId, programId),
-        eq(programSession.isActive, true),
-      ),
-    );
+  const [rawSessions, cutoffDateKey] = await Promise.all([
+    db
+      .select({
+        id: programSession.id,
+        programId: programSession.programId,
+        name: programSession.name,
+        startDate: programSession.startDate,
+        endDate: programSession.endDate,
+        capacity: programSession.capacity,
+        enrolledCount: programSession.enrolledCount,
+        isActive: programSession.isActive,
+        schedule: programSession.schedule,
+        createdAt: programSession.createdAt,
+        updatedAt: programSession.updatedAt,
+      })
+      .from(programSession)
+      .where(
+        and(
+          eq(programSession.programId, programId),
+          eq(programSession.isActive, true),
+        ),
+      )
+      .orderBy(asc(programSession.startDate)),
+    getCalendarResetCutoffDateKey(),
+  ]);
+
+  return rawSessions
+    .filter((s) => isSessionOnOrAfterCutoff(s, cutoffDateKey))
+    .map(toPublicSession);
 }
 
 // Get sessions with enrollment counts for display (Booked/Available)
@@ -115,22 +194,12 @@ export async function getProgramSessionsWithEnrollment(
   programId: string,
   programType: "adult" | "junior",
 ) {
-  const sessions = await db
-    .select()
-    .from(programSession)
-    .where(
-      and(
-        eq(programSession.programId, programId),
-        eq(programSession.isActive, true),
-      ),
-    );
+  const sessions = await getProgramSessions(programId);
 
   const sessionsWithEnrollment = await Promise.all(
     sessions.map(async (session) => {
-      let enrollmentCount = 0;
-
-      if (programType === "adult") {
-        const [result] = await db
+      const [[adultResult], [juniorResult]] = await Promise.all([
+        db
           .select({ count: count() })
           .from(adultRegistration)
           .where(
@@ -138,10 +207,8 @@ export async function getProgramSessionsWithEnrollment(
               eq(adultRegistration.programSessionId, session.id),
               eq(adultRegistration.paymentStatus, "paid"),
             ),
-          );
-        enrollmentCount = result.count;
-      } else {
-        const [result] = await db
+          ),
+        db
           .select({ count: count() })
           .from(juniorProgramRegistration)
           .where(
@@ -149,9 +216,10 @@ export async function getProgramSessionsWithEnrollment(
               eq(juniorProgramRegistration.programSessionId, session.id),
               eq(juniorProgramRegistration.paymentStatus, "paid"),
             ),
-          );
-        enrollmentCount = result.count;
-      }
+          ),
+      ]);
+      const enrollmentCount =
+        Number(adultResult?.count ?? 0) + Number(juniorResult?.count ?? 0);
 
       return {
         ...session,
@@ -196,44 +264,44 @@ export async function getProgramPageData(
   if (!programRow) return null;
 
   const sessionIds = rawSessions.map((s) => s.id);
-  const isJunior = programRow.type === "junior";
   const isSeries = programRow.schedulingType === "series";
 
-  const [enrollmentRows, slotRows] = await Promise.all([
+  const [adultEnrollmentRows, juniorEnrollmentRows, slotRows] = await Promise.all([
     sessionIds.length > 0
-      ? isJunior
-        ? db
-            .select({
-              sessionId: juniorProgramRegistration.programSessionId,
-              enrollmentCount: count(),
-            })
-            .from(juniorProgramRegistration)
-            .where(
-              and(
-                inArray(juniorProgramRegistration.programSessionId, sessionIds),
-                eq(juniorProgramRegistration.paymentStatus, "paid"),
-              ),
-            )
-            .groupBy(juniorProgramRegistration.programSessionId)
-        : db
-            .select({
-              sessionId: adultRegistration.programSessionId,
-              enrollmentCount: count(),
-            })
-            .from(adultRegistration)
-            .where(
-              and(
-                inArray(adultRegistration.programSessionId, sessionIds),
-                eq(adultRegistration.paymentStatus, "paid"),
-              ),
-            )
-            .groupBy(adultRegistration.programSessionId)
+      ? db
+          .select({
+            sessionId: adultRegistration.programSessionId,
+            enrollmentCount: count(),
+          })
+          .from(adultRegistration)
+          .where(
+            and(
+              inArray(adultRegistration.programSessionId, sessionIds),
+              eq(adultRegistration.paymentStatus, "paid"),
+            ),
+          )
+          .groupBy(adultRegistration.programSessionId)
+      : Promise.resolve([]),
+    sessionIds.length > 0
+      ? db
+          .select({
+            sessionId: juniorProgramRegistration.programSessionId,
+            enrollmentCount: count(),
+          })
+          .from(juniorProgramRegistration)
+          .where(
+            and(
+              inArray(juniorProgramRegistration.programSessionId, sessionIds),
+              eq(juniorProgramRegistration.paymentStatus, "paid"),
+            ),
+          )
+          .groupBy(juniorProgramRegistration.programSessionId)
       : Promise.resolve([]),
     isSeries && sessionIds.length > 0
       ? db
           .select({
             programSessionId: seriesSlotEnrollment.programSessionId,
-            slotDate: seriesSlotEnrollment.slotDate,
+            slotDate: sql<string>`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
             slotStartTime: seriesSlotEnrollment.slotStartTime,
             slotEndTime: seriesSlotEnrollment.slotEndTime,
             enrolledCount: count(seriesSlotEnrollment.id),
@@ -247,7 +315,7 @@ export async function getProgramPageData(
           )
           .groupBy(
             seriesSlotEnrollment.programSessionId,
-            seriesSlotEnrollment.slotDate,
+            sql`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
             seriesSlotEnrollment.slotStartTime,
             seriesSlotEnrollment.slotEndTime,
           )
@@ -255,11 +323,12 @@ export async function getProgramPageData(
   ]);
 
   const enrollmentBySession = new Map<string, number>();
-  for (const row of enrollmentRows) {
+  for (const row of [...adultEnrollmentRows, ...juniorEnrollmentRows]) {
     if (!row.sessionId) continue;
     enrollmentBySession.set(
       row.sessionId,
-      enrollmentCountFrom(row.enrollmentCount),
+      (enrollmentBySession.get(row.sessionId) ?? 0) +
+        enrollmentCountFrom(row.enrollmentCount),
     );
   }
 
@@ -305,26 +374,36 @@ export async function getProgramPageData(
  * Those stay on the private pages, which load instructor availability themselves.
  */
 export async function getProgramPageCatalog(): Promise<ProgramCatalogRecord[]> {
-  const [programs, sessions, adultEnrollment, juniorEnrollment] = await Promise.all([
-    db.select().from(program),
-    db.select().from(programSession).where(eq(programSession.isActive, true)),
-    db
-      .select({
-        sessionId: adultRegistration.programSessionId,
-        enrollmentCount: count(),
-      })
-      .from(adultRegistration)
-      .where(eq(adultRegistration.paymentStatus, "paid"))
-      .groupBy(adultRegistration.programSessionId),
-    db
-      .select({
-        sessionId: juniorProgramRegistration.programSessionId,
-        enrollmentCount: count(),
-      })
-      .from(juniorProgramRegistration)
-      .where(eq(juniorProgramRegistration.paymentStatus, "paid"))
-      .groupBy(juniorProgramRegistration.programSessionId),
-  ]);
+  const [programs, rawSessions, adultEnrollment, juniorEnrollment, cutoffDateKey] =
+    await Promise.all([
+      db.select().from(program),
+      db
+        .select()
+        .from(programSession)
+        .where(eq(programSession.isActive, true))
+        .orderBy(asc(programSession.startDate)),
+      db
+        .select({
+          sessionId: adultRegistration.programSessionId,
+          enrollmentCount: count(),
+        })
+        .from(adultRegistration)
+        .where(eq(adultRegistration.paymentStatus, "paid"))
+        .groupBy(adultRegistration.programSessionId),
+      db
+        .select({
+          sessionId: juniorProgramRegistration.programSessionId,
+          enrollmentCount: count(),
+        })
+        .from(juniorProgramRegistration)
+        .where(eq(juniorProgramRegistration.paymentStatus, "paid"))
+        .groupBy(juniorProgramRegistration.programSessionId),
+      getCalendarResetCutoffDateKey(),
+    ]);
+
+  const sessions = rawSessions.filter((s) =>
+    isSessionOnOrAfterCutoff(s, cutoffDateKey),
+  );
 
   const adultEnrollmentBySession = new Map<string, number>();
   for (const row of adultEnrollment) {
@@ -352,7 +431,7 @@ export async function getProgramPageCatalog(): Promise<ProgramCatalogRecord[]> {
     ? await db
         .select({
           programSessionId: seriesSlotEnrollment.programSessionId,
-          slotDate: seriesSlotEnrollment.slotDate,
+          slotDate: sql<string>`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
           slotStartTime: seriesSlotEnrollment.slotStartTime,
           slotEndTime: seriesSlotEnrollment.slotEndTime,
           enrolledCount: count(seriesSlotEnrollment.id),
@@ -366,7 +445,7 @@ export async function getProgramPageCatalog(): Promise<ProgramCatalogRecord[]> {
         )
         .groupBy(
           seriesSlotEnrollment.programSessionId,
-          seriesSlotEnrollment.slotDate,
+          sql`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
           seriesSlotEnrollment.slotStartTime,
           seriesSlotEnrollment.slotEndTime,
         )
@@ -387,13 +466,11 @@ export async function getProgramPageCatalog(): Promise<ProgramCatalogRecord[]> {
   const sessionsByProgram = new Map<string, ProgramCatalogRecord["sessions"]>();
   for (const session of sessions) {
     const enrollmentCount =
-      (programTypeById.get(session.programId) === "junior"
-        ? juniorEnrollmentBySession
-        : adultEnrollmentBySession
-      ).get(session.id) ?? 0;
+      (adultEnrollmentBySession.get(session.id) ?? 0) +
+      (juniorEnrollmentBySession.get(session.id) ?? 0);
     const programSessions = sessionsByProgram.get(session.programId) ?? [];
     programSessions.push({
-      ...session,
+      ...toPublicSession(session),
       enrollmentCount,
       spotsRemaining: session.capacity - enrollmentCount,
       isBooked: enrollmentCount >= session.capacity,
@@ -532,10 +609,21 @@ export async function checkProgramSessionCapacity(
     };
   }
 
-  let currentCount = 0;
+  if (
+    session.program.schedulingType !== "series" &&
+    hasSessionStarted(session.schedule, session.startDate)
+  ) {
+    return {
+      available: false,
+      remaining: 0,
+      error: "This session has already started",
+    };
+  }
 
-  if (session.program.type === "adult") {
-    const [result] = await db
+  // Count paid seats in BOTH registration tables so the result never depends on program.type
+  // (must match the Stripe webhook and $0 checkout capacity checks exactly).
+  const [[adultResult], [juniorResult]] = await Promise.all([
+    db
       .select({ count: count() })
       .from(adultRegistration)
       .where(
@@ -543,10 +631,8 @@ export async function checkProgramSessionCapacity(
           eq(adultRegistration.programSessionId, sessionId),
           eq(adultRegistration.paymentStatus, "paid"),
         ),
-      );
-    currentCount = result.count;
-  } else {
-    const [result] = await db
+      ),
+    db
       .select({ count: count() })
       .from(juniorProgramRegistration)
       .where(
@@ -554,9 +640,10 @@ export async function checkProgramSessionCapacity(
           eq(juniorProgramRegistration.programSessionId, sessionId),
           eq(juniorProgramRegistration.paymentStatus, "paid"),
         ),
-      );
-    currentCount = result.count;
-  }
+      ),
+  ]);
+  const currentCount =
+    Number(adultResult?.count ?? 0) + Number(juniorResult?.count ?? 0);
 
   const remaining = Math.max(0, session.capacity - currentCount);
 
@@ -590,7 +677,7 @@ export async function getProgramSessionById(id: string) {
 export async function getSeriesSlotEnrollment(programSessionId: string) {
   const result = await db
     .select({
-      slotDate: seriesSlotEnrollment.slotDate,
+      slotDate: sql<string>`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
       slotStartTime: seriesSlotEnrollment.slotStartTime,
       slotEndTime: seriesSlotEnrollment.slotEndTime,
       enrolledCount: count(seriesSlotEnrollment.id),
@@ -603,7 +690,7 @@ export async function getSeriesSlotEnrollment(programSessionId: string) {
       ),
     )
     .groupBy(
-      seriesSlotEnrollment.slotDate,
+      sql`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
       seriesSlotEnrollment.slotStartTime,
       seriesSlotEnrollment.slotEndTime,
     );
@@ -620,13 +707,14 @@ export async function getSlotEnrollmentCount(
   slotDate: string,
   slotStartTime: string,
 ) {
+  const normalizedDate = normalizeDateString(slotDate);
   const [result] = await db
     .select({ count: count() })
     .from(seriesSlotEnrollment)
     .where(
       and(
         eq(seriesSlotEnrollment.programSessionId, programSessionId),
-        eq(seriesSlotEnrollment.slotDate, slotDate),
+        sql`LEFT(${seriesSlotEnrollment.slotDate}, 10) = ${normalizedDate}`,
         eq(seriesSlotEnrollment.slotStartTime, slotStartTime),
         eq(seriesSlotEnrollment.status, "confirmed"),
       ),

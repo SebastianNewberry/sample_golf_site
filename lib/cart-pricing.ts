@@ -1,3 +1,5 @@
+import "server-only";
+
 /**
  * Server-side cart item price resolution and reconciliation.
  */
@@ -157,8 +159,8 @@ export function resolveCartItemPrice(
         priceAtAdd: "",
         lineTotal: "",
         error: range
-          ? `On-course coaching is limited to ${range.max} player${range.max === 1 ? "" : "s"}.`
-          : "No on-course package is available for this number of players.",
+          ? `On-course coaching is limited to ${range.max} golfer${range.max === 1 ? "" : "s"}.`
+          : "No on-course package is available for this number of golfers.",
       };
     }
 
@@ -169,28 +171,30 @@ export function resolveCartItemPrice(
 
   const packagePrice = Number(matchedOption.price);
   const basePlayersCount = Number(matchedOption.playersCount) || 1;
+  const updatedMetadata =
+    nextMetadata ?? applyPackageToMetadata(item.metadata, matchedOption);
 
   if (program.schedulingType === "series") {
     return {
       priceAtAdd: packagePrice.toFixed(2),
       lineTotal: (packagePrice * item.quantity).toFixed(2),
+      metadata: updatedMetadata,
     };
   }
 
   const priceAtAdd = perPlayerUnitPrice(packagePrice, basePlayersCount);
-  const metadataForTotal = nextMetadata ?? item.metadata;
   const lineTotal = matchedOption.isOnCourse
     ? packagePrice.toFixed(2)
     : cartItemLineTotal({
         quantity: item.quantity,
         priceAtAdd,
-        metadata: metadataForTotal,
+        metadata: updatedMetadata,
       }).toFixed(2);
 
   return {
     priceAtAdd,
     lineTotal,
-    metadata: nextMetadata,
+    metadata: updatedMetadata,
     packageSwitched,
   };
 }
@@ -234,11 +238,20 @@ export async function reconcileCartPricing(
 
     const storedCents = roundCents(Number(item.priceAtAdd));
     const resolvedCents = roundCents(Number(resolved.priceAtAdd));
+    const oldLineTotal = cartItemLineTotal({
+      quantity: item.quantity,
+      priceAtAdd: item.priceAtAdd,
+      metadata: item.metadata,
+    });
+    const newLineTotal = Number(resolved.lineTotal);
     const metadataChanged = Boolean(
       resolved.metadata && resolved.metadata !== item.metadata,
     );
 
     if (storedCents !== resolvedCents || metadataChanged) {
+      const oldPriceNumber = Number(item.priceAtAdd);
+      const newPriceNumber = Number(resolved.priceAtAdd);
+
       if (metadataChanged && resolved.metadata) {
         await updateCartItemDetails(item.id, {
           priceAtAdd: resolved.priceAtAdd,
@@ -249,12 +262,21 @@ export async function reconcileCartPricing(
         await updateCartItemPrice(item.id, resolved.priceAtAdd);
       }
 
-      priceUpdates.push({
-        itemId: item.id,
-        programName: programData.name,
-        oldPrice: Number(item.priceAtAdd).toFixed(2),
-        newPrice: resolved.priceAtAdd,
-      });
+      if (Math.abs(newPriceNumber - oldPriceNumber) >= 0.005) {
+        priceUpdates.push({
+          itemId: item.id,
+          programName: programData.name,
+          oldPrice: oldPriceNumber.toFixed(2),
+          newPrice: resolved.priceAtAdd,
+        });
+      } else if (Math.abs(newLineTotal - oldLineTotal) >= 0.005) {
+        priceUpdates.push({
+          itemId: item.id,
+          programName: programData.name,
+          oldPrice: oldLineTotal.toFixed(2),
+          newPrice: newLineTotal.toFixed(2),
+        });
+      }
       item.priceAtAdd = resolved.priceAtAdd;
     }
   }

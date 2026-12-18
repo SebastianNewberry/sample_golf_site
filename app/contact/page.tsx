@@ -8,11 +8,11 @@ export default function ContactPage() {
           Mobile order: intro → form → coaches
           Desktop: intro + coaches on the left, form on the right
         */}
-        <div className="grid grid-cols-1 gap-12 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
           <div>
-            <h2 className="text-2xl font-semibold text-gray-900 mb-4">
+            <h1 className="text-2xl font-semibold text-gray-900 mb-4">
               CONTACT US
-            </h2>
+            </h1>
             <p className="text-gray-700 leading-relaxed">
               Please contact us with any questions regarding programs,
               registration or general information about the Academy and our

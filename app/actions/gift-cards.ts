@@ -1,13 +1,37 @@
 "use server";
 
+import { z } from "zod";
 import stripe from "@/lib/stripe";
 import {
+  cancelPendingGiftCard,
   createGiftCard,
   generateGiftCardCode,
   getGiftCardByCode,
   getGiftCardById,
+  getGiftCardByPaymentIntentId,
+  updateGiftCardPaymentIntent,
 } from "@/db/queries/gift-cards";
-import { getPromoCodeByCode } from "@/db/queries/promo-codes";
+import { getPromoCodeByCode, getPromoCodeById } from "@/db/queries/promo-codes";
+
+const purchaseGiftCardSchema = z.object({
+  amount: z
+    .number()
+    .refine((v) => Number.isFinite(v), "Invalid gift card amount")
+    .refine(
+      (v) => v >= 10 && v <= 1000,
+      "Gift card amount must be between $10 and $1,000",
+    ),
+  purchaserName: z.string().trim().min(1, "Your full name is required").max(120),
+  purchaserEmail: z.string().trim().email("Please enter a valid email address"),
+  recipientEmail: z
+    .string()
+    .trim()
+    .email("Please enter a valid recipient email address")
+    .optional()
+    .or(z.literal("")),
+  previousGiftCardId: z.string().uuid().optional(),
+  previousPaymentIntentId: z.string().min(1).optional(),
+});
 
 /**
  * Purchase a gift card — creates a pending record and Stripe PaymentIntent
@@ -17,12 +41,50 @@ export async function purchaseGiftCard(data: {
   purchaserName: string;
   purchaserEmail: string;
   recipientEmail?: string;
+  previousGiftCardId?: string;
+  previousPaymentIntentId?: string;
 }) {
-  const { amount, purchaserName, purchaserEmail, recipientEmail } = data;
+  const parsed = purchaseGiftCardSchema.safeParse(data);
+  if (!parsed.success) {
+    return {
+      error: parsed.error.issues[0]?.message || "Please check your gift card details.",
+    };
+  }
 
-  // Validate amount
-  if (amount < 10 || amount > 1000) {
-    return { error: "Gift card amount must be between $10 and $1,000" };
+  const normalizedAmount = Math.round(parsed.data.amount * 100) / 100;
+  const purchaserName = parsed.data.purchaserName;
+  const purchaserEmail = parsed.data.purchaserEmail.toLowerCase();
+  const recipientEmail = parsed.data.recipientEmail
+    ? parsed.data.recipientEmail.toLowerCase()
+    : undefined;
+
+  // Clean up any abandoned pending attempt from clicking "Back to details"
+  // Only cancel when the PaymentIntent is verified to be a pending gift_card_purchase
+  // matching the supplied previousGiftCardId.
+  if (parsed.data.previousPaymentIntentId && parsed.data.previousGiftCardId) {
+    try {
+      const prevPi = await stripe.paymentIntents.retrieve(
+        parsed.data.previousPaymentIntentId,
+      );
+      const isMatchingGiftCardPi =
+        prevPi.metadata?.type === "gift_card_purchase" &&
+        prevPi.metadata?.giftCardId === parsed.data.previousGiftCardId;
+      const isCancelableStatus =
+        prevPi.status === "requires_payment_method" ||
+        prevPi.status === "requires_confirmation" ||
+        prevPi.status === "requires_action";
+
+      if (isMatchingGiftCardPi && isCancelableStatus) {
+        await stripe.paymentIntents.cancel(prevPi.id);
+        const verifiedGiftCardId =
+          prevPi.metadata?.giftCardId || parsed.data.previousGiftCardId;
+        if (verifiedGiftCardId) {
+          await cancelPendingGiftCard(verifiedGiftCardId);
+        }
+      }
+    } catch {
+      // Best-effort cleanup
+    }
   }
 
   // Generate unique 12-character code
@@ -44,36 +106,101 @@ export async function purchaseGiftCard(data: {
   // Create gift card record (pending until payment confirmed)
   const giftCard = await createGiftCard({
     code,
-    initialAmount: amount.toFixed(2),
+    initialAmount: normalizedAmount.toFixed(2),
     purchaserEmail,
     purchaserName,
-    recipientEmail: recipientEmail || undefined,
+    recipientEmail,
   });
 
-  // Create Stripe PaymentIntent
-  const paymentIntent = await stripe.paymentIntents.create({
-    amount: Math.round(amount * 100), // Stripe uses cents
-    currency: "usd",
-    automatic_payment_methods: {
-      enabled: true,
-    },
-    receipt_email: purchaserEmail,
-    metadata: {
-      type: "gift_card_purchase",
+  try {
+    // Create Stripe PaymentIntent
+    const paymentIntent = await stripe.paymentIntents.create({
+      amount: Math.round(normalizedAmount * 100), // Stripe uses cents
+      currency: "usd",
+      automatic_payment_methods: {
+        enabled: true,
+      },
+      receipt_email: purchaserEmail,
+      metadata: {
+        type: "gift_card_purchase",
+        giftCardId: giftCard.id,
+        giftCardCode: code,
+        purchaserEmail,
+        purchaserName,
+        recipientEmail: recipientEmail || "",
+        amount: normalizedAmount.toFixed(2),
+      },
+    });
+
+    await updateGiftCardPaymentIntent(giftCard.id, paymentIntent.id);
+
+    return {
+      clientSecret: paymentIntent.client_secret,
+      paymentIntentId: paymentIntent.id,
+      code,
       giftCardId: giftCard.id,
-      giftCardCode: code,
-      purchaserEmail,
-      purchaserName,
-      recipientEmail: recipientEmail || "",
-      amount: amount.toFixed(2),
-    },
-  });
+    };
+  } catch (err) {
+    await cancelPendingGiftCard(giftCard.id).catch(() => {});
+    console.error("[purchaseGiftCard] Failed to create Stripe PaymentIntent:", err);
+    return {
+      error: "Could not initialize payment. Please check your details and try again.",
+    };
+  }
+}
 
-  return {
-    clientSecret: paymentIntent.client_secret,
-    code,
-    giftCardId: giftCard.id,
-  };
+/**
+ * Verify a gift card purchase after a redirect-based Stripe payment method returns.
+ */
+export async function verifyGiftCardPurchase(paymentIntentId: string): Promise<{
+  status: "succeeded" | "processing" | "failed";
+  activated?: boolean;
+  code?: string;
+  amount?: number;
+  error?: string;
+}> {
+  if (!paymentIntentId || !paymentIntentId.startsWith("pi_")) {
+    return { status: "failed", error: "Invalid payment reference." };
+  }
+
+  try {
+    const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
+    if (paymentIntent.metadata?.type !== "gift_card_purchase") {
+      return { status: "failed", error: "Payment reference is not a gift card purchase." };
+    }
+
+    const card = await getGiftCardByPaymentIntentId(paymentIntentId);
+    const amount = card
+      ? parseFloat(card.initialAmount)
+      : paymentIntent.amount / 100;
+
+    if (paymentIntent.status === "succeeded") {
+      return {
+        status: "succeeded",
+        activated: Boolean(card && card.status === "active" && card.isActive),
+        code: card?.code || paymentIntent.metadata?.giftCardCode || "",
+        amount,
+      };
+    }
+
+    if (paymentIntent.status === "processing") {
+      return {
+        status: "processing",
+        amount,
+      };
+    }
+
+    return {
+      status: "failed",
+      error: "Payment was not completed. Please try again.",
+    };
+  } catch (err) {
+    console.error("[verifyGiftCardPurchase] Failed to verify payment:", err);
+    return {
+      status: "failed",
+      error: "Could not verify payment status. Please check your email for confirmation.",
+    };
+  }
 }
 
 /**
@@ -81,23 +208,26 @@ export async function purchaseGiftCard(data: {
  * Returns info for display in the checkout UI (does NOT deduct anything)
  */
 export async function validateDiscountCode(code: string) {
-  const normalizedCode = code.toUpperCase().trim().replace(/-/g, "");
+  const trimmedUpper = code.toUpperCase().trim();
+  const strippedGiftCode = trimmedUpper.replace(/-/g, "");
 
-  if (!normalizedCode) {
+  if (!trimmedUpper) {
     return { valid: false, error: "Please enter a code" };
   }
 
-  // Check gift cards first (12-char alphanumeric)
-  const giftCardResult = await getGiftCardByCode(normalizedCode);
+  // Check gift cards first (12-char alphanumeric, stored without hyphens)
+  const giftCardResult = strippedGiftCode
+    ? await getGiftCardByCode(strippedGiftCode)
+    : null;
   if (giftCardResult) {
-    if (!giftCardResult.isActive) {
-      return { valid: false, error: "This gift card has not been activated yet" };
+    if (giftCardResult.status === "cancelled") {
+      return { valid: false, error: "This gift card has been cancelled" };
     }
     if (giftCardResult.status === "depleted") {
       return { valid: false, error: "This gift card has no remaining balance" };
     }
-    if (giftCardResult.status === "cancelled") {
-      return { valid: false, error: "This gift card has been cancelled" };
+    if (!giftCardResult.isActive || giftCardResult.status !== "active") {
+      return { valid: false, error: "This gift card has not been activated yet" };
     }
 
     const balance = parseFloat(giftCardResult.currentBalance);
@@ -116,8 +246,12 @@ export async function validateDiscountCode(code: string) {
     };
   }
 
-  // Check promo codes
-  const promoCodeResult = await getPromoCodeByCode(normalizedCode);
+  // Check promo codes — preserve hyphens first (e.g. SUMMER-20), then fall back to hyphen-stripped
+  const promoCodeResult =
+    (await getPromoCodeByCode(trimmedUpper)) ||
+    (strippedGiftCode !== trimmedUpper
+      ? await getPromoCodeByCode(strippedGiftCode)
+      : null);
   if (promoCodeResult) {
     if (!promoCodeResult.isActive) {
       return { valid: false, error: "This promo code is no longer active" };
@@ -151,4 +285,89 @@ export async function validateDiscountCode(code: string) {
   }
 
   return { valid: false, error: "Invalid code. Please check and try again." };
+}
+
+/**
+ * Re-fetch live database values for currently applied promo code and gift cards
+ * so balance adjustments, value edits, or deactivations in golf-crm sync immediately
+ * on page load, cart refresh, and tab return.
+ */
+export async function refreshAppliedDiscounts(params: {
+  promoId?: string | null;
+  giftCardIds?: string[];
+}): Promise<{
+  promo?: {
+    id: string;
+    valid: boolean;
+    code?: string;
+    discountType?: "percentage" | "fixed";
+    discountValue?: number;
+  };
+  giftCards: Array<{
+    id: string;
+    valid: boolean;
+    code?: string;
+    liveBalance: number;
+  }>;
+}> {
+  const promoId = params.promoId?.trim() || null;
+  const giftCardIds = Array.from(
+    new Set((params.giftCardIds ?? []).map((id) => id.trim()).filter(Boolean)),
+  ).slice(0, 5);
+
+  const [promoResult, giftCardResults] = await Promise.all([
+    promoId
+      ? getPromoCodeById(promoId)
+          .then((promo) => {
+            if (!promo || !promo.isActive) {
+              return { id: promoId, valid: false };
+            }
+            const now = new Date();
+            if (promo.validFrom && now < promo.validFrom) {
+              return { id: promoId, valid: false };
+            }
+            if (promo.validUntil && now > promo.validUntil) {
+              return { id: promoId, valid: false };
+            }
+            if (promo.maxUses !== null && promo.currentUses >= promo.maxUses) {
+              return { id: promoId, valid: false };
+            }
+            const parsedVal = parseFloat(promo.discountValue);
+            return {
+              id: promo.id,
+              valid: Number.isFinite(parsedVal) && parsedVal > 0,
+              code: promo.code,
+              discountType: promo.discountType as "percentage" | "fixed",
+              discountValue: parsedVal,
+            };
+          })
+          .catch(() => ({ id: promoId, valid: false }))
+      : Promise.resolve(undefined),
+    Promise.all(
+      giftCardIds.map((id) =>
+        getGiftCardById(id)
+          .then((card) => {
+            if (!card || !card.isActive || card.status !== "active") {
+              return { id, valid: false, liveBalance: 0 };
+            }
+            const liveBalance = parseFloat(card.currentBalance);
+            if (!Number.isFinite(liveBalance) || liveBalance <= 0) {
+              return { id: card.id, valid: false, code: card.code, liveBalance: 0 };
+            }
+            return {
+              id: card.id,
+              valid: true,
+              code: card.code,
+              liveBalance: Math.round(liveBalance * 100) / 100,
+            };
+          })
+          .catch(() => ({ id, valid: false, liveBalance: 0 })),
+      ),
+    ),
+  ]);
+
+  return {
+    ...(promoResult ? { promo: promoResult } : {}),
+    giftCards: giftCardResults,
+  };
 }

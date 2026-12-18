@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { addToCart, checkSessionAvailability } from "@/app/actions/cart";
+import { checkSessionAvailability } from "@/app/actions/cart";
 import { useCart } from "@/app/components/cart/CartContext";
 import { cn } from "@/lib/utils";
 
@@ -32,12 +32,23 @@ export function BuyNowButton({
 }: BuyNowButtonProps) {
   const [isLoading, setIsLoading] = useState(false);
   const router = useRouter();
-  const { refreshCart, items } = useCart();
+  const { addItem, items, isAddingToCart } = useCart();
+
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setIsLoading(false);
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
 
   const handleBuyNow = async () => {
-    if (disabled) return;
+    if (disabled || isLoading || isAddingToCart) return;
 
     setIsLoading(true);
+    let didRedirect = false;
 
     try {
       // If adding a specific session, check capacity
@@ -52,7 +63,7 @@ export function BuyNowButton({
           return;
         }
 
-        const { available, remaining } = availability;
+        const { available, remaining, reason } = availability;
 
         const inCartQuantity = items
           .filter((item) => item.programSessionId === programSessionId)
@@ -62,16 +73,18 @@ export function BuyNowButton({
 
         if (!available || maxCanAdd <= 0 || addQuantity > maxCanAdd) {
           alert(
-            maxCanAdd <= 0
-              ? "Sorry, no more spots available."
-              : `Only ${maxCanAdd} ${maxCanAdd === 1 ? "spot is" : "spots are"} available.`,
+            !available && reason
+              ? reason
+              : maxCanAdd <= 0
+                ? "Sorry, no more spots available."
+                : `Only ${maxCanAdd} ${maxCanAdd === 1 ? "spot is" : "spots are"} available.`,
           );
           setIsLoading(false);
           return;
         }
       }
 
-      const result = await addToCart({
+      const result = await addItem({
         programId,
         programSessionId,
         registrationType,
@@ -80,7 +93,7 @@ export function BuyNowButton({
       });
 
       if (result.success) {
-        await refreshCart();
+        didRedirect = true;
         router.push("/cart");
       } else {
         console.error("Failed to add to cart:", result.error);
@@ -90,17 +103,19 @@ export function BuyNowButton({
       console.error("Error during buy now:", error);
       alert("An error occurred. Please try again.");
     } finally {
-      setIsLoading(false);
+      if (!didRedirect) {
+        setIsLoading(false);
+      }
     }
   };
 
   return (
     <Button
       onClick={handleBuyNow}
-      disabled={isLoading || disabled}
+      disabled={isLoading || isAddingToCart || disabled}
       className={cn(
         className,
-        isLoading &&
+        (isLoading || isAddingToCart) &&
           "bg-gray-200 text-gray-400 shadow-none disabled:opacity-100 cursor-not-allowed",
       )}
       size={size}

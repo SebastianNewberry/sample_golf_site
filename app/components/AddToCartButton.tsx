@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Check } from "lucide-react";
+import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCart } from "@/app/components/cart/CartContext";
 import { checkSessionAvailability } from "@/app/actions/cart";
@@ -36,7 +36,7 @@ export function AddToCartButton({
   quantity = 1,
   onAdded,
 }: AddToCartButtonProps) {
-  const { addItem, items } = useCart();
+  const { addItem, items, isAddingToCart } = useCart();
   const [isAdding, setIsAdding] = useState(false);
   const [showAdded, setShowAdded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,63 +57,68 @@ export function AddToCartButton({
   };
 
   const handleAddToCart = async () => {
-    if (disabled || isAdding) return;
+    if (disabled || isAdding || isAddingToCart) return;
     setError(null);
     setShowAdded(false);
     setIsAdding(true);
 
-    const addQuantity = Math.max(1, Math.floor(quantity));
+    try {
+      const addQuantity = Math.max(1, Math.floor(quantity));
 
-    if (programSessionId) {
-      const inCartQuantity = items
-        .filter((item) => item.programSessionId === programSessionId)
-        .reduce((sum, item) => sum + item.quantity, 0);
+      if (programSessionId) {
+        const inCartQuantity = items
+          .filter((item) => item.programSessionId === programSessionId)
+          .reduce((sum, item) => sum + item.quantity, 0);
 
-      const availability = await checkSessionAvailability(programSessionId);
+        const availability = await checkSessionAvailability(programSessionId);
 
-      if (!availability.success) {
-        setIsAdding(false);
-        showError("Failed to check availability");
-        return;
+        if (!availability.success) {
+          showError("Failed to check availability");
+          return;
+        }
+
+        const { available, remaining, reason } = availability;
+        const maxCanAdd = (remaining ?? 0) - inCartQuantity;
+
+        if (!available || maxCanAdd <= 0 || addQuantity > maxCanAdd) {
+          showError(
+            !available && reason
+              ? reason
+              : maxCanAdd <= 0
+                ? "No more spots available"
+                : `Only ${maxCanAdd} ${maxCanAdd === 1 ? "spot is" : "spots are"} available`,
+          );
+          return;
+        }
       }
 
-      const { available, remaining } = availability;
-      const maxCanAdd = (remaining ?? 0) - inCartQuantity;
+      const result = await addItem({
+        programId,
+        programSessionId,
+        registrationType,
+        price,
+        quantity: addQuantity,
+      });
 
-      if (!available || maxCanAdd <= 0 || addQuantity > maxCanAdd) {
-        setIsAdding(false);
-        showError(
-          maxCanAdd <= 0
-            ? "No more spots available"
-            : `Only ${maxCanAdd} ${maxCanAdd === 1 ? "spot is" : "spots are"} available`,
-        );
-        return;
-      }
-    }
-
-    const result = await addItem({
-      programId,
-      programSessionId,
-      registrationType,
-      price,
-      quantity: addQuantity,
-    });
-
-    setIsAdding(false);
-
-    if (result.success) {
-      if (onAdded) {
-        onAdded();
+      if (result.success) {
+        if (onAdded) {
+          onAdded();
+        } else {
+          setShowAdded(true);
+          if (successTimer.current) window.clearTimeout(successTimer.current);
+          successTimer.current = window.setTimeout(
+            () => setShowAdded(false),
+            3000,
+          );
+        }
       } else {
-        setShowAdded(true);
-        if (successTimer.current) window.clearTimeout(successTimer.current);
-        successTimer.current = window.setTimeout(
-          () => setShowAdded(false),
-          3000,
-        );
+        showError(result.error || "Failed to add");
       }
-    } else {
-      showError(result.error || "Failed to add");
+    } catch (err) {
+      console.error("Error adding to cart:", err);
+      showError("Unable to add to cart right now. Please try again.");
+    } finally {
+      setIsAdding(false);
     }
   };
 
@@ -121,12 +126,12 @@ export function AddToCartButton({
     <div className="flex flex-col w-full">
       <Button
         onClick={handleAddToCart}
-        disabled={disabled || isAdding}
+        disabled={disabled || isAdding || isAddingToCart}
         aria-busy={isAdding}
         className={cn(
           variant === "default" && "bg-orange-500 enabled:hover:bg-orange-600",
           className,
-          isAdding &&
+          (isAdding || isAddingToCart) &&
             "bg-gray-50 border-gray-200 text-gray-400 shadow-none disabled:opacity-100 cursor-not-allowed",
         )}
         variant={variant}
@@ -135,17 +140,15 @@ export function AddToCartButton({
         {children || "Add to Cart"}
       </Button>
       {showAdded && (
-        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/80 px-3 py-1.5 text-xs animate-in fade-in slide-in-from-top-1">
-          <span className="flex items-center gap-1.5 font-medium text-green-800">
-            <Check className="h-3.5 w-3.5 text-green-600 shrink-0" />
-            Added to cart
-          </span>
+        <div className="mt-2.5 flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
+          <Check className="h-3.5 w-3.5 shrink-0" />
+          <span>Added to cart</span>
+          <span className="text-gray-300">·</span>
           <Link
             href="/cart"
-            className="inline-flex items-center gap-1 font-semibold text-green-700 hover:text-green-900 transition-colors shrink-0"
+            className="underline underline-offset-2 hover:text-green-800"
           >
-            View Cart
-            <ArrowRight className="h-3 w-3" />
+            View cart
           </Link>
         </div>
       )}

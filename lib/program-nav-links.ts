@@ -52,6 +52,11 @@ export const JUNIOR_PROGRAM_NAV_LINKS: ProgramNavLink[] = [
     title: "Junior Developmental Series",
   },
   {
+    href: "/junior-programs/developmental-camp",
+    label: "JUNIOR DEVELOPMENTAL CAMP",
+    title: "Junior Developmental Camp",
+  },
+  {
     href: "/junior-programs/private-instruction",
     label: "JUNIOR PRIVATE GOLF INSTRUCTION",
     title: "Junior Private Golf Instruction",

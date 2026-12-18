@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AddToCartButton } from "@/app/components/AddToCartButton";
 import { BuyNowButton } from "@/app/components/BuyNowButton";
 import { QuantitySelect } from "@/app/components/QuantitySelect";
-import { ArrowRight, Calendar, Check, Phone } from "lucide-react";
+import { Calendar, Check, Phone } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -28,6 +28,7 @@ import {
   type SessionDate,
   formatTime12h,
   hasSessionStarted,
+  normalizeDateString,
   parseLocalDate,
 } from "@/lib/session-schedule";
 
@@ -36,6 +37,7 @@ export interface ProgramPurchaseSession {
   name: string;
   startDate?: string | Date;
   isBooked?: boolean;
+  spotsRemaining?: number;
   schedule?: SessionDate[] | null;
 }
 
@@ -46,12 +48,22 @@ function CompactMobileSessionSchedule({
 }: {
   schedule: SessionDate[];
 }) {
-  const sorted = [...schedule].sort((a, b) => {
-    const dateCmp = a.date.localeCompare(b.date);
-    return dateCmp !== 0 ? dateCmp : a.startTime.localeCompare(b.startTime);
-  });
+  const toMins = (t: string) => {
+    const [h, m] = t.split(":").map(Number);
+    return h * 60 + (m || 0);
+  };
+  const sorted = schedule
+    .map((s) => ({
+      date: normalizeDateString(s.date),
+      startTime: s.startTime,
+      endTime: s.endTime,
+    }))
+    .sort((a, b) => {
+      const dateCmp = a.date.localeCompare(b.date);
+      return dateCmp !== 0 ? dateCmp : toMins(a.startTime) - toMins(b.startTime);
+    });
 
-  // Merge adjacent slots on the same date (e.g. 09:00-10:00 + 10:00-11:00)
+  // Merge adjacent/overlapping slots on the same date (e.g. 09:00-10:00 + 10:00-11:00)
   const slotsByDate = new Map<string, { startTime: string; endTime: string }[]>();
   for (const s of sorted) {
     const existing = slotsByDate.get(s.date) ?? [];
@@ -65,8 +77,10 @@ function CompactMobileSessionSchedule({
     let curStart = slots[0].startTime;
     let curEnd = slots[0].endTime;
     for (let i = 1; i < slots.length; i++) {
-      if (slots[i].startTime === curEnd) {
-        curEnd = slots[i].endTime;
+      if (toMins(slots[i].startTime) <= toMins(curEnd)) {
+        if (toMins(slots[i].endTime) > toMins(curEnd)) {
+          curEnd = slots[i].endTime;
+        }
       } else {
         ranges.push({ start: curStart, end: curEnd });
         curStart = slots[i].startTime;
@@ -207,8 +221,13 @@ export function ProgramPurchaseSection({
     sessionId: string;
     available: boolean;
     remaining: number;
+    reason?: string;
   } | null>(null);
   const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
+  const [availabilityRetryKey, setAvailabilityRetryKey] = useState(0);
+  const availabilityRequestIdRef = useRef(0);
+  const lastRetriedKeyRef = useRef(0);
   const [showAdded, setShowAdded] = useState(false);
   const addedTimerRef = useRef<number | null>(null);
 
@@ -232,39 +251,119 @@ export function ProgramPurchaseSection({
   const isProgramActive = isIdActive(programId);
   const purchaseSectionRef = useRef<HTMLDivElement>(null);
 
-  // Only treat availability as resolved when it matches the currently selected session
-  const availability =
-    isSessionSelectedCheck(selectedSession) &&
-    availabilityState?.sessionId === selectedSession
-      ? availabilityState
+  const selectedSessionMeta = sessions.find((s) => s.id === selectedSession);
+  const selectedSessionUnavailable = selectedSessionMeta
+    ? isSessionUnavailable(selectedSessionMeta)
+    : false;
+  const ssrSpotsRemaining =
+    !selectedSessionUnavailable &&
+    typeof selectedSessionMeta?.spotsRemaining === "number"
+      ? Math.max(0, selectedSessionMeta.spotsRemaining)
       : null;
 
-  // Fetch availability when selected session changes
+  // Prefer live-checked availability for this session; fall back to SSR spotsRemaining
+  // while the initial background check resolves so the UI never flickers.
+  const availability = !isSessionSelectedCheck(selectedSession)
+    ? null
+    : availabilityState?.sessionId === selectedSession
+      ? availabilityState
+      : ssrSpotsRemaining !== null && !availabilityError
+        ? {
+            sessionId: selectedSession,
+            available: ssrSpotsRemaining > 0,
+            remaining: ssrSpotsRemaining,
+          }
+        : null;
+
+  // Fetch availability when selected session changes, and silently revalidate on window focus
   useEffect(() => {
     if (!selectedSession || selectedSession.trim() === "") {
       setIsCheckingAvailability(false);
+      setAvailabilityError(null);
       return;
     }
 
     let cancelled = false;
-    const fetchAvailability = async () => {
-      setIsCheckingAvailability(true);
-      const result = await checkSessionAvailability(selectedSession);
-      if (cancelled) return;
-      if (result.success) {
-        setAvailabilityState({
-          sessionId: selectedSession,
-          available: result.available!,
-          remaining: result.remaining!,
-        });
-      }
+    const isManualRetry = availabilityRetryKey !== lastRetriedKeyRef.current;
+    lastRetriedKeyRef.current = availabilityRetryKey;
+    const hasInitialSeed = ssrSpotsRemaining !== null;
+
+    // Clear any stale loading/error state from a previously selected session
+    setAvailabilityError(null);
+    if (hasInitialSeed && !isManualRetry) {
       setIsCheckingAvailability(false);
+    }
+
+    const fetchAvailability = async ({ background }: { background: boolean }) => {
+      const requestId = ++availabilityRequestIdRef.current;
+      if (!background) {
+        setIsCheckingAvailability(true);
+        setAvailabilityError(null);
+      }
+      try {
+        const result = await checkSessionAvailability(selectedSession);
+        if (cancelled || requestId !== availabilityRequestIdRef.current) return;
+        if (result.success) {
+          const next = {
+            sessionId: selectedSession,
+            available: result.available!,
+            remaining: result.remaining!,
+            reason: result.reason,
+          };
+          setAvailabilityError(null);
+          setAvailabilityState((prev) =>
+            prev &&
+            prev.sessionId === next.sessionId &&
+            prev.available === next.available &&
+            prev.remaining === next.remaining &&
+            prev.reason === next.reason
+              ? prev
+              : next,
+          );
+        } else if (!background) {
+          setAvailabilityError(
+            result.error || "Unable to verify session availability. Please try again.",
+          );
+        }
+      } catch (err) {
+        if (cancelled || requestId !== availabilityRequestIdRef.current) return;
+        console.error("Failed to check session availability:", err);
+        if (!background) {
+          setAvailabilityError(
+            "Unable to verify session availability. Please check your connection and try again.",
+          );
+        }
+      } finally {
+        if (
+          !cancelled &&
+          !background &&
+          requestId === availabilityRequestIdRef.current
+        ) {
+          setIsCheckingAvailability(false);
+        }
+      }
     };
-    fetchAvailability();
+
+    void fetchAvailability({
+      background: hasInitialSeed && !isManualRetry,
+    });
+
+    const handleFocus = () => {
+      void fetchAvailability({ background: true });
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchAvailability({ background: true });
+      }
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [selectedSession]);
+  }, [selectedSession, availabilityRetryKey]);
 
   const hasSessions = sessions.length > 0;
   const allSessionsUnavailable = !hasSessions || sessions.every((s) => isSessionUnavailable(s));
@@ -280,28 +379,35 @@ export function ProgramPurchaseSection({
     ? Math.max(0, availability.remaining - currentInCart)
     : 0;
 
-  const selectedSessionMeta = sessions.find((s) => s.id === selectedSession);
-  const selectedSessionUnavailable = selectedSessionMeta
-    ? isSessionUnavailable(selectedSessionMeta)
-    : false;
-
   const isAvailabilityResolved = !isCartLoading && !isCheckingAvailability && availability !== null;
-  const isFull = Boolean(isSessionSelected && isAvailabilityResolved && maxQuantity <= 0);
+  // Unavailable for a reason other than capacity (already started / closed)
+  const closedReason =
+    isSessionSelected && isAvailabilityResolved ? availability?.reason : undefined;
+  const isFull = Boolean(
+    isSessionSelected && isAvailabilityResolved && maxQuantity <= 0 && !closedReason,
+  );
   const isDisabled =
     !isProgramActive ||
     !hasSessions ||
     !isSessionSelected ||
     !isAvailabilityResolved ||
     isFull ||
+    Boolean(closedReason) ||
     selectedSessionUnavailable ||
     allSessionsUnavailable;
 
   const isQuantityDisabled = isDisabled || maxQuantity <= 0;
-  const purchaseBlockReason = getPurchaseBlockReason({
-    isProgramActive,
-    noSessions: allSessionsUnavailable,
-    needsSelection: !isSessionSelected,
-  });
+  const purchaseBlockReason = closedReason
+    ? `${closedReason}.`
+    : isFull
+      ? currentInCart > 0
+        ? "All remaining spots for this session are already in your cart"
+        : "This session is full"
+      : getPurchaseBlockReason({
+          isProgramActive,
+          noSessions: allSessionsUnavailable,
+          needsSelection: !isSessionSelected,
+        });
 
 
 
@@ -333,7 +439,7 @@ export function ProgramPurchaseSection({
           />
         )}
 
-      <div className="mb-5 w-full min-w-0">
+      <div className="mb-2.5 w-full min-w-0">
         <div className="flex items-start gap-2 w-full min-w-0">
           <div className="min-w-0 flex-1">
             <label className="block text-sm font-semibold text-gray-700 mb-2">
@@ -394,36 +500,31 @@ export function ProgramPurchaseSection({
             />
           </div>
         </div>
+        <div className="mt-1.5 min-h-[18px] flex items-center">
+          {isSessionSelected && isAvailabilityResolved && availability && (
+            <p className="text-xs font-medium text-gray-600 leading-tight">
+              {closedReason
+                ? closedReason.includes("started")
+                  ? "Session already started"
+                  : "Session unavailable"
+                : `${maxQuantity} ${maxQuantity === 1 ? "spot" : "spots"} left${
+                    currentInCart > 0 ? ` (${currentInCart} in cart)` : ""
+                  }`}
+            </p>
+          )}
+        </div>
       </div>
 
-      {isSessionSelected && isAvailabilityResolved && availability && (
-        <div
-          className={`mb-4 px-3 py-2 rounded-lg border ${
-            isFull
-              ? "bg-red-50 border-red-300 text-red-700"
-              : availability.remaining <= 3
-                ? "bg-amber-50 border-amber-300 text-amber-800"
-                : "bg-gray-50 border-gray-300 text-gray-800"
-          }`}
-        >
-          <p className="font-semibold text-xs leading-tight">
-            {isFull
-              ? "Session Full"
-              : availability.remaining <= 3
-                ? "Limited Availability"
-                : "Spots Available"}
-          </p>
-          <p className="text-[11px] mt-0.5 text-current/80 leading-tight">
-            {isFull
-              ? currentInCart > 0
-                ? `You have ${currentInCart} ${currentInCart === 1 ? "spot" : "spots"} in your cart, which fills the remaining capacity.`
-                : "All spots for this session have been booked."
-              : `${availability.remaining - currentInCart} ${
-                  availability.remaining - currentInCart === 1
-                    ? "spot remains"
-                    : "spots remain"
-                }${currentInCart > 0 ? ` (${currentInCart} in cart)` : ""}`}
-          </p>
+      {isSessionSelected && availabilityError && !isCheckingAvailability && (
+        <div className="mb-4 px-3 py-2 rounded-lg border bg-red-50 border-red-300 text-red-700 flex items-center justify-between gap-2">
+          <p className="text-xs leading-tight">{availabilityError}</p>
+          <button
+            type="button"
+            onClick={() => setAvailabilityRetryKey((k) => k + 1)}
+            className="text-xs font-semibold underline underline-offset-2 shrink-0 cursor-pointer hover:text-red-900"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -465,17 +566,15 @@ export function ProgramPurchaseSection({
       </div>
 
       {showAdded && (
-        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/80 px-3 py-2 text-xs animate-in fade-in slide-in-from-top-1">
-          <span className="flex items-center gap-1.5 font-medium text-green-800">
-            <Check className="h-3.5 w-3.5 text-green-600 shrink-0" />
-            Added to cart
-          </span>
+        <div className="mt-2.5 flex items-center justify-center gap-1.5 text-xs font-medium text-green-700 animate-in fade-in slide-in-from-top-1">
+          <Check className="h-3.5 w-3.5 shrink-0" />
+          <span>Added to cart</span>
+          <span className="text-gray-300">·</span>
           <Link
             href="/cart"
-            className="inline-flex items-center gap-1 font-semibold text-green-700 hover:text-green-900 transition-colors shrink-0"
+            className="underline underline-offset-2 hover:text-green-800"
           >
-            View Cart
-            <ArrowRight className="h-3 w-3" />
+            View cart
           </Link>
         </div>
       )}

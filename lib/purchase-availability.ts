@@ -9,7 +9,7 @@ export function getPurchaseBlockReason({
   isProgramActive,
   noSessions,
   needsSelection,
-  selectionLabel = "Please select a session from the dropdown above",
+  selectionLabel = "Select a session from the dropdown above",
 }: {
   isProgramActive: boolean;
   noSessions: boolean;
@@ -28,7 +28,7 @@ export interface BookableTimeSlot {
   endTime: string; // "HH:mm"
 }
 
-const CALENDAR_START_MIN = 8 * 60;
+const CALENDAR_START_MIN = 6 * 60;
 const CALENDAR_END_MIN = 22 * 60;
 const SLOT_STEP_MIN = 30;
 
@@ -44,41 +44,42 @@ function localDateKey(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-/**
- * Counts the maximum number of non-overlapping sessions of `durationMinutes`
- * that can be scheduled from `availableSlots`, excluding intervals already in `cartSlots`.
- * Mirrors PrivateInstructionCalendar's merged-interval and 30-minute grid logic.
- */
-export function countBookablePrivateSessions(
-  availableSlots: BookableTimeSlot[],
-  durationMinutes: number,
-  cartSlots: BookableTimeSlot[] = [],
-): number {
-  if (availableSlots.length === 0 || durationMinutes <= 0) return 0;
+function minutesToHHMM(mins: number): string {
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+function getFreeClampedIntervalsByDay(
+  availableSlots: Array<{ date: Date | string; startTime: string; endTime: string }>,
+  cartSlots: Array<{ date: Date | string; startTime: string; endTime: string }> = [],
+): Map<string, Array<{ start: number; end: number }>> {
+  const toKey = (d: Date | string) =>
+    typeof d === "string" ? d.split("T")[0] : localDateKey(d);
 
   const byDay = new Map<string, Array<{ start: number; end: number }>>();
   for (const slot of availableSlots) {
-    const key = localDateKey(slot.date);
+    const start = parseTimeToMinutes(slot.startTime);
+    const end = parseTimeToMinutes(slot.endTime);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const key = toKey(slot.date);
     const list = byDay.get(key) ?? [];
-    list.push({
-      start: parseTimeToMinutes(slot.startTime),
-      end: parseTimeToMinutes(slot.endTime),
-    });
+    list.push({ start, end });
     byDay.set(key, list);
   }
 
   const cartByDay = new Map<string, Array<{ start: number; end: number }>>();
   for (const slot of cartSlots) {
-    const key = localDateKey(slot.date);
+    const start = parseTimeToMinutes(slot.startTime);
+    const end = parseTimeToMinutes(slot.endTime);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const key = toKey(slot.date);
     const list = cartByDay.get(key) ?? [];
-    list.push({
-      start: parseTimeToMinutes(slot.startTime),
-      end: parseTimeToMinutes(slot.endTime),
-    });
+    list.push({ start, end });
     cartByDay.set(key, list);
   }
 
-  let totalBookable = 0;
+  const result = new Map<string, Array<{ start: number; end: number }>>();
 
   for (const [dayKey, rawIntervals] of byDay.entries()) {
     if (rawIntervals.length === 0) continue;
@@ -116,11 +117,73 @@ export function countBookablePrivateSessions(
       free = nextFree;
     }
 
+    const clamped: Array<{ start: number; end: number }> = [];
     for (const iv of free) {
-      const clampedStart = Math.max(iv.start, CALENDAR_START_MIN);
-      const clampedEnd = Math.min(iv.end, CALENDAR_END_MIN);
-      let t = Math.ceil(clampedStart / SLOT_STEP_MIN) * SLOT_STEP_MIN;
-      while (t + durationMinutes <= clampedEnd) {
+      const s = Math.max(iv.start, CALENDAR_START_MIN);
+      const e = Math.min(iv.end, CALENDAR_END_MIN);
+      if (e > s) clamped.push({ start: s, end: e });
+    }
+    if (clamped.length > 0) {
+      result.set(dayKey, clamped);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Returns bookable private-instruction windows aligned with PrivateInstructionCalendar's
+ * 06:00–22:00 bounds, 30-minute grid, minimum duration, and cart-slot exclusions.
+ */
+export function getBookablePrivateWindows(
+  availableSlots: Array<{ date: Date | string; startTime: string; endTime: string }>,
+  minDurationMinutes: number,
+  cartSlots: Array<{ date: Date | string; startTime: string; endTime: string }> = [],
+): Array<{ date: string; startTime: string; endTime: string }> {
+  if (availableSlots.length === 0 || minDurationMinutes <= 0) return [];
+
+  const freeByDay = getFreeClampedIntervalsByDay(availableSlots, cartSlots);
+  const windows: Array<{ date: string; startTime: string; endTime: string }> = [];
+
+  for (const [dateKey, intervals] of freeByDay.entries()) {
+    for (const iv of intervals) {
+      const firstGridStart = Math.ceil(iv.start / SLOT_STEP_MIN) * SLOT_STEP_MIN;
+      if (firstGridStart + minDurationMinutes <= iv.end) {
+        windows.push({
+          date: dateKey,
+          startTime: minutesToHHMM(firstGridStart),
+          endTime: minutesToHHMM(iv.end),
+        });
+      }
+    }
+  }
+
+  windows.sort((a, b) => {
+    const cmp = a.date.localeCompare(b.date);
+    return cmp !== 0 ? cmp : a.startTime.localeCompare(b.startTime);
+  });
+  return windows;
+}
+
+/**
+ * Counts the maximum number of non-overlapping sessions of `durationMinutes`
+ * that can be scheduled from `availableSlots`, excluding intervals already in `cartSlots`.
+ * Mirrors PrivateInstructionCalendar's merged-interval and 30-minute grid logic.
+ */
+export function countBookablePrivateSessions(
+  availableSlots: BookableTimeSlot[],
+  durationMinutes: number,
+  cartSlots: BookableTimeSlot[] = [],
+): number {
+  if (availableSlots.length === 0 || durationMinutes <= 0) return 0;
+
+  const freeByDay = getFreeClampedIntervalsByDay(availableSlots, cartSlots);
+  let totalBookable = 0;
+
+  for (const intervals of freeByDay.values()) {
+    for (const iv of intervals) {
+      let t = Math.ceil(iv.start / SLOT_STEP_MIN) * SLOT_STEP_MIN;
+      while (t + durationMinutes <= iv.end) {
         totalBookable += 1;
         t = Math.ceil((t + durationMinutes) / SLOT_STEP_MIN) * SLOT_STEP_MIN;
       }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { db } from "@/db";
+import { db, withTransaction } from "@/db";
 import {
   adultRegistration,
   googleCalendarIntegration,
@@ -10,15 +10,32 @@ import {
   programSession,
   seriesSlotEnrollment,
 } from "@/db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { formatInTimeZone } from "date-fns-tz";
 import { getEvents, updateEvent } from "@/lib/google-calendar";
+import {
+  buildSessionEventDescription,
+  type CalendarParticipant,
+} from "@/lib/google-calendar-format";
 import { sendScheduleConflictEmail } from "@/lib/email";
 import { normalizeDateString, parseSchedule } from "@/lib/session-schedule";
 
-export async function getActiveGoogleCalendarIntegration() {
+export async function getActiveGoogleCalendarIntegration(options?: {
+  calendarId?: string | null;
+}) {
+  if (options?.calendarId) {
+    const byCalendar = await db.query.googleCalendarIntegration.findFirst({
+      where: and(
+        eq(googleCalendarIntegration.calendarId, options.calendarId),
+        eq(googleCalendarIntegration.isActive, true),
+      ),
+      orderBy: [desc(googleCalendarIntegration.updatedAt)],
+    });
+    if (byCalendar) return byCalendar;
+  }
   return await db.query.googleCalendarIntegration.findFirst({
     where: eq(googleCalendarIntegration.isActive, true),
+    orderBy: [desc(googleCalendarIntegration.updatedAt)],
   });
 }
 
@@ -53,8 +70,9 @@ export async function notifyIfGoogleCalendarConflict(params: {
       activeIntegration.accessToken,
       activeIntegration.refreshToken || undefined,
       activeIntegration.calendarId,
-      params.startDate.toISOString(),
-      params.endDate.toISOString(),
+      // Pad a day each side so all-day events still match evening (ET) lessons
+      new Date(params.startDate.getTime() - 24 * 60 * 60 * 1000).toISOString(),
+      new Date(params.endDate.getTime() + 24 * 60 * 60 * 1000).toISOString(),
       false,
       async (tokens) => {
         await updateGoogleCalendarTokens(activeIntegration.id, {
@@ -98,12 +116,24 @@ export async function notifyIfGoogleCalendarConflict(params: {
           });
         }
       } else if (ev.start?.date) {
-        // All-day busy event
-        conflictingEvents.push({
-          summary: ev.summary || "All-Day Event",
-          startTime: "All Day",
-          endTime: "All Day",
-        });
+        // Verify all-day event actually covers the booking's America/New_York calendar day
+        const bookingDateNY = formatInTimeZone(
+          params.startDate,
+          "America/New_York",
+          "yyyy-MM-dd",
+        );
+        const evStartDate = ev.start.date;
+        const evEndDate = ev.end?.date;
+        const overlapsDay = evEndDate
+          ? evStartDate <= bookingDateNY && bookingDateNY < evEndDate
+          : evStartDate === bookingDateNY;
+        if (overlapsDay) {
+          conflictingEvents.push({
+            summary: ev.summary || "All-Day Event",
+            startTime: "All Day",
+            endTime: "All Day",
+          });
+        }
       }
     }
 
@@ -138,24 +168,31 @@ export async function notifyIfGoogleCalendarConflict(params: {
 }
 
 /**
- * Updates Google Calendar events for a Program Session (group or series) so each
- * slot's summary & description reflect current enrolled count / max capacity and roster.
+ * Compute (and unless dryRun, apply) the Google Calendar title/description for every
+ * slot event of a session. Returns a fingerprint of the computed state, or null when
+ * there is nothing to sync.
  */
-export async function syncSessionEnrollmentToGoogleCalendar(
+async function applySessionEnrollmentSnapshot(
   programSessionId: string,
-  targetSlots?: Array<{ date: string; startTime: string }>,
-) {
-  try {
-    const activeIntegration = await getActiveGoogleCalendarIntegration();
-    if (!activeIntegration) return;
-
+  targetSlots: Array<{ date: string; startTime: string }> | undefined,
+  dryRun: boolean,
+): Promise<string | null> {
+  const written: string[] = [];
+  {
+    // Read snapshot in short DB queries and execute Google HTTP patches OUTSIDE
+    // any open Postgres transaction or advisory lock.
     const [sessionRow] = await db
       .select()
       .from(programSession)
       .where(eq(programSession.id, programSessionId))
       .limit(1);
 
-    if (!sessionRow) return;
+    if (!sessionRow) return null;
+
+    const activeIntegration = await getActiveGoogleCalendarIntegration({
+      calendarId: sessionRow.googleCalendarId,
+    });
+    if (!activeIntegration) return null;
 
     const [programRow] = await db
       .select()
@@ -163,7 +200,7 @@ export async function syncSessionEnrollmentToGoogleCalendar(
       .where(eq(program.id, sessionRow.programId))
       .limit(1);
 
-    if (!programRow) return;
+    if (!programRow) return null;
 
     const schedule = parseSchedule(sessionRow.schedule) as Array<{
       date: string;
@@ -172,16 +209,20 @@ export async function syncSessionEnrollmentToGoogleCalendar(
       googleEventId?: string;
     }> | null;
 
-    if (!schedule || schedule.length === 0) return;
+    if (!schedule || schedule.length === 0) return null;
 
     const calendarId =
       sessionRow.googleCalendarId || activeIntegration.calendarId;
     const isSeries = programRow.schedulingType === "series";
 
+    let currentAccessToken = activeIntegration.accessToken;
+    let currentRefreshToken = activeIntegration.refreshToken || undefined;
     const onTokens = async (tokens: {
       access_token?: string | null;
       refresh_token?: string | null;
     }) => {
+      if (tokens.access_token) currentAccessToken = tokens.access_token;
+      if (tokens.refresh_token) currentRefreshToken = tokens.refresh_token;
       await updateGoogleCalendarTokens(activeIntegration.id, {
         accessToken: tokens.access_token || undefined,
         refreshToken: tokens.refresh_token || undefined,
@@ -228,99 +269,172 @@ export async function syncSessionEnrollmentToGoogleCalendar(
             normalizeDateString(e.slotDate) === slotDate &&
             e.slotStartTime === slot.startTime,
         );
-        const names = slotEnrollees.map((e) => {
+        const participants: CalendarParticipant[] = slotEnrollees.map((e) => {
           if (e.adultRegistration) {
-            return `${e.adultRegistration.firstName} ${e.adultRegistration.lastName}`;
+            return {
+              name: `${e.adultRegistration.firstName} ${e.adultRegistration.lastName}`,
+              email: e.adultRegistration.email,
+              phone: e.adultRegistration.phoneNumber,
+            };
           }
           const jr = e.juniorProgramRegistration?.juniorRegistration;
           if (jr) {
-            return `${jr.childFirstName} ${jr.childLastName}`;
+            return {
+              name: `${jr.childFirstName} ${jr.childLastName}`,
+              parentName: `${jr.primaryContactFirstName} ${jr.primaryContactLastName}`,
+              email: jr.primaryContactEmail,
+              phone: jr.primaryContactPhone,
+            };
           }
-          return "Participant";
+          return { name: "Participant" };
         });
 
         const summary = `${programRow.name} - ${sessionRow.name} (${slotEnrollees.length}/${maxCap} Enrolled)`;
-        const description = [
-          programRow.description,
-          "",
-          `Type: ${programRow.type} (Series)`,
-          `Capacity: ${slotEnrollees.length}/${maxCap}`,
-          names.length > 0
-            ? `\nEnrolled Participants:\n${names.map((n) => `- ${n}`).join("\n")}`
-            : "\nNo participants enrolled yet.",
-        ].join("\n");
+        const description = buildSessionEventDescription({
+          programType: programRow.type,
+          isSeries: true,
+          enrolledCount: slotEnrollees.length,
+          capacity: maxCap,
+          participants,
+        });
 
-        await updateEvent(
-          activeIntegration.accessToken,
-          activeIntegration.refreshToken || undefined,
-          calendarId,
-          slot.googleEventId,
-          { summary, description },
-          onTokens,
+        written.push(
+          JSON.stringify([slot.googleEventId, summary, description]),
         );
+        if (dryRun) continue;
+        try {
+          await updateEvent(
+            currentAccessToken,
+            currentRefreshToken,
+            calendarId,
+            slot.googleEventId,
+            { summary, description },
+            onTokens,
+          );
+        } catch (patchErr) {
+          console.warn(
+            `[GoogleCalendar] Failed to patch series slot event ${slot.googleEventId}:`,
+            patchErr,
+          );
+        }
       }
     } else {
-      // Group session
-      let names: string[] = [];
-      if (programRow.type === "adult") {
-        const regs = await db
-          .select({
-            firstName: adultRegistration.firstName,
-            lastName: adultRegistration.lastName,
-          })
-          .from(adultRegistration)
-          .where(
-            and(
-              eq(adultRegistration.programSessionId, programSessionId),
-              eq(adultRegistration.paymentStatus, "paid"),
-            ),
-          );
-        names = regs.map((r) => `${r.firstName} ${r.lastName}`);
-      } else {
-        const regs = await db
-          .select({
-            childFirstName: juniorRegistration.childFirstName,
-            childLastName: juniorRegistration.childLastName,
-          })
-          .from(juniorProgramRegistration)
-          .innerJoin(
-            juniorRegistration,
-            eq(
-              juniorProgramRegistration.juniorRegistrationId,
-              juniorRegistration.id,
-            ),
-          )
-          .where(
-            and(
-              eq(juniorProgramRegistration.programSessionId, programSessionId),
-              eq(juniorProgramRegistration.paymentStatus, "paid"),
-            ),
-          );
-        names = regs.map((r) => `${r.childFirstName} ${r.childLastName}`);
-      }
+      const adultRegs = await db
+        .select({
+          firstName: adultRegistration.firstName,
+          lastName: adultRegistration.lastName,
+          email: adultRegistration.email,
+          phoneNumber: adultRegistration.phoneNumber,
+        })
+        .from(adultRegistration)
+        .where(
+          and(
+            eq(adultRegistration.programSessionId, programSessionId),
+            eq(adultRegistration.paymentStatus, "paid"),
+          ),
+        );
+      const juniorRegs = await db
+        .select({
+          childFirstName: juniorRegistration.childFirstName,
+          childLastName: juniorRegistration.childLastName,
+          primaryContactFirstName: juniorRegistration.primaryContactFirstName,
+          primaryContactLastName: juniorRegistration.primaryContactLastName,
+          primaryContactEmail: juniorRegistration.primaryContactEmail,
+          primaryContactPhone: juniorRegistration.primaryContactPhone,
+        })
+        .from(juniorProgramRegistration)
+        .innerJoin(
+          juniorRegistration,
+          eq(
+            juniorProgramRegistration.juniorRegistrationId,
+            juniorRegistration.id,
+          ),
+        )
+        .where(
+          and(
+            eq(juniorProgramRegistration.programSessionId, programSessionId),
+            eq(juniorProgramRegistration.paymentStatus, "paid"),
+          ),
+        );
+      const participants: CalendarParticipant[] = [
+        ...adultRegs.map((r) => ({
+          name: `${r.firstName} ${r.lastName}`,
+          email: r.email,
+          phone: r.phoneNumber,
+        })),
+        ...juniorRegs.map((r) => ({
+          name: `${r.childFirstName} ${r.childLastName}`,
+          parentName: `${r.primaryContactFirstName} ${r.primaryContactLastName}`,
+          email: r.primaryContactEmail,
+          phone: r.primaryContactPhone,
+        })),
+      ];
 
-      const summary = `${programRow.name} - ${sessionRow.name} (${names.length}/${sessionRow.capacity} Enrolled)`;
-      const description = [
-        programRow.description,
-        "",
-        `Type: ${programRow.type}`,
-        `Capacity: ${names.length}/${sessionRow.capacity}`,
-        names.length > 0
-          ? `\nEnrolled Participants:\n${names.map((n) => `- ${n}`).join("\n")}`
-          : "\nNo participants enrolled yet.",
-      ].join("\n");
+      const summary = `${programRow.name} - ${sessionRow.name} (${participants.length}/${sessionRow.capacity} Enrolled)`;
+      const description = buildSessionEventDescription({
+        programType: programRow.type,
+        isSeries: false,
+        enrolledCount: participants.length,
+        capacity: sessionRow.capacity,
+        participants,
+      });
 
       for (const slot of schedule) {
         if (!slot.googleEventId) continue;
-        await updateEvent(
-          activeIntegration.accessToken,
-          activeIntegration.refreshToken || undefined,
-          calendarId,
-          slot.googleEventId,
-          { summary, description },
-          onTokens,
+        written.push(
+          JSON.stringify([slot.googleEventId, summary, description]),
         );
+        if (dryRun) continue;
+        try {
+          await updateEvent(
+            currentAccessToken,
+            currentRefreshToken,
+            calendarId,
+            slot.googleEventId,
+            { summary, description },
+            onTokens,
+          );
+        } catch (patchErr) {
+          console.warn(
+            `[GoogleCalendar] Failed to patch group slot event ${slot.googleEventId}:`,
+            patchErr,
+          );
+        }
       }
+    }
+  }
+  return JSON.stringify(written);
+}
+
+/**
+ * Updates Google Calendar events for a Program Session (series or group) so each slot
+ * shows accurate enrolled / capacity counts and participant names. Google HTTP calls run
+ * OUTSIDE any Postgres transaction or advisory lock.
+ *
+ * Race safety: if two orders finish at the same moment, the patch that lands last could
+ * carry an older snapshot. After patching we re-read the snapshot and patch again if it
+ * changed, so the last writer always verifies its write and titles converge.
+ */
+export async function syncSessionEnrollmentToGoogleCalendar(
+  programSessionId: string,
+  targetSlots?: Array<{ date: string; startTime: string }>,
+) {
+  const MAX_ATTEMPTS = 3;
+  try {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const applied = await applySessionEnrollmentSnapshot(
+        programSessionId,
+        targetSlots,
+        false,
+      );
+      if (applied === null) return;
+      const current = await applySessionEnrollmentSnapshot(
+        programSessionId,
+        targetSlots,
+        true,
+      );
+      if (current === null || current === applied) return;
+      // Enrollment changed while we were patching — loop to re-apply fresh state
     }
   } catch (error) {
     console.error(

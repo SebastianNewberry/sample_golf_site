@@ -1,6 +1,6 @@
 import "server-only";
 
-import { db } from "@/db/index";
+import { db, withTransaction, type DbTransaction } from "@/db/index";
 import {
   cart,
   cartItem,
@@ -9,13 +9,13 @@ import {
   adultRegistration,
   juniorProgramRegistration,
 } from "@/db/schema";
-import { eq, and, asc, isNull, inArray, or, gt, sql } from "drizzle-orm";
+import { eq, and, asc, isNull, inArray, sql } from "drizzle-orm";
 import { fromZonedTime } from "date-fns-tz";
 import {
   checkTimeSlotAvailability,
   isWithinInstructorAvailability,
 } from "./bookings";
-import { getSlotEnrollmentCount } from "./programs";
+import { getSlotEnrollmentCount, sanitizePublicSchedule } from "./programs";
 import {
   cartItemLineTotal,
   parseCartMetadata,
@@ -37,6 +37,7 @@ export async function getCartBySessionId(sessionId: string) {
     .select()
     .from(cart)
     .where(eq(cart.sessionId, sessionId))
+    .orderBy(asc(cart.createdAt))
     .limit(1);
 
   return carts[0] || null;
@@ -158,18 +159,13 @@ export async function getCartWithItems(sessionId: string) {
     populateMap(adultCounts, adultCountMap);
     populateMap(juniorCounts, juniorCountMap);
 
-    // Update items with real-time enrolledCount based on program type
+    // Update items with real-time enrolledCount across both adult & junior tables
+    // (mirrors checkProgramSessionCapacity, checkout.ts, and Stripe webhook)
     items.forEach((item) => {
       if (item.programSessionId && item.session && item.program) {
-        let realtimeCount = 0;
-
-        // STRICTLY check the table that matches the program type
-        // This mirrors checkProgramSessionCapacity logic
-        if (item.program.type === "adult") {
-          realtimeCount = adultCountMap.get(item.programSessionId) || 0;
-        } else {
-          realtimeCount = juniorCountMap.get(item.programSessionId) || 0;
-        }
+        const realtimeCount =
+          (adultCountMap.get(item.programSessionId) || 0) +
+          (juniorCountMap.get(item.programSessionId) || 0);
 
         item.session.enrolledCount = realtimeCount;
       }
@@ -228,6 +224,7 @@ export async function getCartWithItems(sessionId: string) {
   }
 
   const now = new Date();
+  const seenPrivateIntervals: Array<{ startDate: Date; endDate: Date }> = [];
 
   // Check availability for Private Instruction, Series, and Group Session items
   for (const item of items) {
@@ -290,7 +287,7 @@ export async function getCartWithItems(sessionId: string) {
             `${slot.date} ${slot.startTime}`,
             "America/New_York",
           );
-          if (slotStart <= now) {
+          if (Number.isNaN(slotStart.getTime()) || slotStart <= now) {
             slotError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already started.`;
             minAllowedForThisItem = 0;
             break;
@@ -365,12 +362,16 @@ export async function getCartWithItems(sessionId: string) {
           : undefined;
 
         const availType: "adult" | "junior" =
-          item.registrationType === "junior" || item.program?.type === "junior"
+          item.registrationType === "junior" ||
+          item.program?.type === "junior" ||
+          item.program?.type === "junior_private" ||
+          item.program?.id === "754bf4be-0ef6-4123-b5ff-b107e03c2f10"
             ? "junior"
             : "adult";
 
         const slots = extractSlots(item.metadata);
         let privateError: string | undefined;
+        const thisItemIntervals: Array<{ startDate: Date; endDate: Date }> = [];
 
         for (const slot of slots) {
           const startDate = fromZonedTime(
@@ -381,6 +382,15 @@ export async function getCartWithItems(sessionId: string) {
             `${slot.date} ${slot.endTime}`,
             "America/New_York",
           );
+
+          if (
+            Number.isNaN(startDate.getTime()) ||
+            Number.isNaN(endDate.getTime()) ||
+            endDate <= startDate
+          ) {
+            privateError = `${programName} has an invalid time slot.`;
+            break;
+          }
 
           if (startDate <= now) {
             privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already passed.`;
@@ -398,6 +408,18 @@ export async function getCartWithItems(sessionId: string) {
             break;
           }
 
+          const intraOverlap =
+            thisItemIntervals.some(
+              (iv) => iv.startDate < endDate && iv.endDate > startDate,
+            ) ||
+            seenPrivateIntervals.some(
+              (iv) => iv.startDate < endDate && iv.endDate > startDate,
+            );
+          if (intraOverlap) {
+            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} overlaps with another private instruction slot in your cart.`;
+            break;
+          }
+
           const availability = await checkTimeSlotAvailability(
             startDate,
             endDate,
@@ -407,6 +429,12 @@ export async function getCartWithItems(sessionId: string) {
             privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer available.`;
             break;
           }
+
+          thisItemIntervals.push({ startDate, endDate });
+        }
+
+        if (!privateError) {
+          seenPrivateIntervals.push(...thisItemIntervals);
         }
 
         if (privateError) {
@@ -424,7 +452,7 @@ export async function getCartWithItems(sessionId: string) {
           (item as Record<string, unknown>).availability = {
             isAvailable: false,
             maxQuantity: nonOnCourseMax,
-            error: `This private lesson package is limited to ${nonOnCourseMax} ${nonOnCourseMax === 1 ? "player" : "players"}.`,
+            error: `This private lesson package is limited to ${nonOnCourseMax} ${nonOnCourseMax === 1 ? "golfer" : "golfers"}.`,
           };
         } else {
           (item as Record<string, unknown>).availability = {
@@ -485,12 +513,30 @@ export async function getCartWithItems(sessionId: string) {
           maxQuantity,
         };
       }
+    } else if (item.program?.schedulingType === "session") {
+      (item as Record<string, unknown>).availability = {
+        isAvailable: false,
+        maxQuantity: 0,
+        error: `${programName} session is no longer available. Please remove it from your cart.`,
+      };
     }
   }
 
+  const sanitizedItems = items.map((item) =>
+    item.session
+      ? {
+          ...item,
+          session: {
+            ...item.session,
+            schedule: sanitizePublicSchedule(item.session.schedule),
+          },
+        }
+      : item,
+  );
+
   return {
     ...cartData,
-    items,
+    items: sanitizedItems,
   };
 }
 
@@ -525,7 +571,37 @@ export async function getOrCreateCart(sessionId: string, userId?: string) {
     return existingCart;
   }
 
-  return await createCart(sessionId, userId);
+  // Serialize concurrent first-creation requests for the same session cookie
+  return await withTransaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_create_${sessionId}`}))`,
+    );
+
+    const [lockedExisting] = await tx
+      .select()
+      .from(cart)
+      .where(eq(cart.sessionId, sessionId))
+      .orderBy(asc(cart.createdAt))
+      .limit(1);
+
+    if (lockedExisting) {
+      await tx
+        .update(cart)
+        .set({ updatedAt: new Date() })
+        .where(eq(cart.id, lockedExisting.id));
+      return lockedExisting;
+    }
+
+    const [created] = await tx
+      .insert(cart)
+      .values({
+        sessionId,
+        userId,
+      })
+      .returning();
+
+    return created;
+  });
 }
 
 /**
@@ -534,18 +610,22 @@ export async function getOrCreateCart(sessionId: string, userId?: string) {
 /**
  * Add item to cart
  */
-export async function addItemToCart(data: {
-  cartId: string;
-  programId: string;
-  programSessionId?: string;
-  registrationType: "adult" | "junior";
-  quantity?: number;
-  priceAtAdd: string;
-  metadata?: string;
-}) {
+export async function addItemToCart(
+  data: {
+    cartId: string;
+    programId: string;
+    programSessionId?: string;
+    registrationType: "adult" | "junior";
+    quantity?: number;
+    priceAtAdd: string;
+    metadata?: string;
+  },
+  tx?: DbTransaction,
+) {
+  const executor = tx ?? db;
   // Check if item already exists in cart (same program + session + same metadata)
   // For private instruction, metadata contains the slot time, so different slots = different items
-  const existingItems = await db
+  const existingItems = await executor
     .select()
     .from(cartItem)
     .where(
@@ -567,7 +647,7 @@ export async function addItemToCart(data: {
 
   if (matchingItem) {
     // Update quantity instead of adding duplicate
-    const result = await db
+    const result = await executor
       .update(cartItem)
       .set({
         quantity: matchingItem.quantity + (data.quantity || 1),
@@ -580,7 +660,7 @@ export async function addItemToCart(data: {
   }
 
   // Add new item
-  const result = await db
+  const result = await executor
     .insert(cartItem)
     .values({
       cartId: data.cartId,
@@ -599,12 +679,17 @@ export async function addItemToCart(data: {
 /**
  * Update cart item quantity
  */
-export async function updateCartItemQuantity(itemId: string, quantity: number) {
+export async function updateCartItemQuantity(
+  itemId: string,
+  quantity: number,
+  tx?: DbTransaction,
+) {
   if (quantity <= 0) {
     return await removeCartItem(itemId);
   }
 
-  const result = await db
+  const executor = tx ?? db;
+  const result = await executor
     .update(cartItem)
     .set({ quantity, updatedAt: new Date() })
     .where(eq(cartItem.id, itemId))

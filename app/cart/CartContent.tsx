@@ -14,9 +14,6 @@ import {
   Plus,
   ShoppingCart,
   ArrowRight,
-  Calendar,
-  Clock,
-  Users,
   ChevronUp,
   ChevronDown,
   MapPin,
@@ -161,30 +158,16 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { formatPrice } from "@/lib/utils";
+import { formatGiftCardCode, formatPrice } from "@/lib/utils";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
 import {
   cartItemLineTotal,
   getCartItemOnCourseLimits,
 } from "@/lib/pricing-options";
-
-// Mapping of program IDs to their corresponding images
-// Used as fallback when imageUrl is not available from database
-const PROGRAM_IMAGE_MAP: Record<string, string> = {
-  // Adult Programs
-  "583078c5-6e1f-40fc-a1a0-8c1cc88a6d7b": "/golf_ready_level1.webp", // Get Golf Ready Level I
-  "eb15499e-b573-4027-a2dc-1335bc7613b1": "/golf_ready_level2.webp", // Get Golf Ready Level II
-  "9bc2b2b7-2774-4971-b469-4ce2a8d3a707": "/adult_short_game.webp", // Adult Short Game Series
-  "9160a3a8-a652-4ddf-a13f-298336168e04": "/golf_for_women.webp", // Golf for Women
-  "f89b62ee-ffda-421d-a525-8bd2a580f24e": "/adult_private_instruction.webp", // Adult Private Golf Instruction
-  "0dc3ac70-8346-44c4-9ef6-b638ccbb9082": "/adult_open_practice.webp", // Adult Open Practice
-
-  // Junior Programs
-  "0284e4eb-fd96-4626-9009-272b7d985d88": "/junior_beginner_series.webp", // Junior Beginner Series
-  "cc6a73ca-95fb-4acb-be01-6cee4ce44475": "/junior_development_series.gif", // Junior Developmental Series
-  "8102629d-9ec3-4034-beca-16683db482f2": "/junior_golf_camp.webp", // Junior Golf Camp / Junior Developmental Golf Camp
-  "754bf4be-0ef6-4123-b5ff-b107e03c2f10": "/junior_private_instruction.webp", // Junior Private Golf Instruction
-};
+import {
+  resolveProgramImage,
+  shouldContainProgramImage,
+} from "@/lib/program-images";
 
 // Private Instruction Program IDs for special handling
 const PRIVATE_INSTRUCTION_IDS = [
@@ -201,14 +184,18 @@ export default function CartContent() {
     items,
     total,
     taxAmount,
-    discountAmount,
+    taxInclusive,
     finalTotal,
-    appliedDiscount,
+    appliedPromo,
+    giftCardAllocations,
+    promoDiscountAmount,
     isLoading,
+    isMutating,
     removeItem,
     updateQuantity,
     clearCart,
     refreshCart,
+    syncDiscounts,
   } = useCart();
   const { firstActiveHref } = useProgramVisibility();
   const adultBrowseHref = firstActiveHref("adult");
@@ -218,10 +205,15 @@ export default function CartContent() {
   const [validationErrors, setValidationErrors] = React.useState<
     Record<string, string>
   >({});
-  const [priceUpdates, setPriceUpdates] = React.useState<
-    { programName: string; oldPrice: string; newPrice: string }[]
-  >([]);
+  const [quantityErrors, setQuantityErrors] = React.useState<
+    Record<string, string>
+  >({});
+  const [generalValidationError, setGeneralValidationError] = React.useState<
+    string | null
+  >(null);
   const [isValidating, setIsValidating] = React.useState(false);
+  const [isProceedingToCheckout, setIsProceedingToCheckout] =
+    React.useState(false);
   const [mobileSummaryOpen, setMobileSummaryOpen] = React.useState(false);
   const [mobileMapOpen, setMobileMapOpen] = React.useState(false);
   const currentLocation = React.useMemo(() => getCurrentAcademyLocation(), []);
@@ -231,39 +223,92 @@ export default function CartContent() {
 
   const validateCart = React.useCallback(async () => {
     const currentItems = itemsRef.current;
-    if (currentItems.length === 0) return true;
+    if (currentItems.length === 0) return { valid: true };
     setIsValidating(true);
     setValidationErrors({});
+    setGeneralValidationError(null);
     try {
       const result = await validateCartAvailability(currentItems);
-      if (result.priceUpdates?.length) {
-        setPriceUpdates(result.priceUpdates);
+      if (result.priceUpdates?.length || !result.valid) {
         await refreshCart();
       }
-      if (!result.valid && result.errors) {
-        setValidationErrors(result.errors);
+      if (!result.valid) {
+        if (result.errors && Object.keys(result.errors).length > 0) {
+          setValidationErrors(result.errors);
+        } else if (result.error) {
+          setGeneralValidationError(result.error);
+        }
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
-      return result.valid;
+      return { valid: result.valid };
     } catch (error) {
       console.error("Validation error:", error);
-      return false;
+      setGeneralValidationError(
+        "Unable to verify cart availability right now. Please try again.",
+      );
+      return { valid: false };
     } finally {
       setIsValidating(false);
     }
   }, [refreshCart]);
 
+  // Block checkout while any item in the cart is flagged unavailable (either via validateCart or live refreshCart)
+  const hasBlockingItemErrors = items.some(
+    (i) => Boolean(validationErrors[i.id]) || i.availability?.isAvailable === false,
+  );
+  const waivedAmount = finalTotal > 0 && finalTotal < 0.5 ? finalTotal : 0;
+  const displayFinalTotal = waivedAmount > 0 ? 0 : finalTotal;
+
   const shouldValidateParam = searchParams.get("validate") === "true";
+  const itemsSignature = React.useMemo(
+    () =>
+      items
+        .map((i) => `${i.id}:${i.quantity}:${cartItemLineTotal(i).toFixed(2)}`)
+        .join("|"),
+    [items],
+  );
 
   useEffect(() => {
-    if (items.length > 0) {
+    if (items.length === 0) {
+      setValidationErrors({});
+      setQuantityErrors({});
+      setGeneralValidationError(null);
+      return;
+    }
+    // Wait until any optimistic remove/update server write settles in Postgres
+    // so validateCartAvailability never validates a not-yet-deleted row!
+    if (!isMutating) {
       validateCart();
     }
-  }, [items.length, shouldValidateParam, validateCart]);
+  }, [itemsSignature, items.length, shouldValidateParam, isMutating, validateCart]);
+
+  // Reset redirect lock if browser restores this page from bfcache (Back button)
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setIsProceedingToCheckout(false);
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
 
   const handleProceedToCheckout = async () => {
-    if (await validateCart()) {
-      router.push("/checkout");
+    if (isProceedingToCheckout || isValidating || isMutating) return;
+    setQuantityErrors({});
+    setIsProceedingToCheckout(true);
+    try {
+      const [{ valid }] = await Promise.all([
+        validateCart(),
+        syncDiscounts(),
+      ]);
+      if (valid) {
+        router.push("/checkout");
+        return;
+      }
+      setIsProceedingToCheckout(false);
+    } catch {
+      setIsProceedingToCheckout(false);
     }
   };
 
@@ -413,25 +458,23 @@ export default function CartContent() {
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3">
               {adultBrowseHref ? (
-                <Link href={adultBrowseHref}>
-                  <Button
-                    size="sm"
-                    className="h-10 rounded-lg bg-orange-500 enabled:hover:bg-orange-600 text-white px-5 text-sm font-semibold shadow-sm cursor-pointer"
-                  >
-                    Browse Adult Programs
-                  </Button>
-                </Link>
+                <Button
+                  asChild
+                  size="sm"
+                  className="h-10 rounded-lg bg-orange-500 hover:bg-orange-600 text-white px-5 text-sm font-semibold shadow-sm cursor-pointer"
+                >
+                  <Link href={adultBrowseHref}>Browse Adult Programs</Link>
+                </Button>
               ) : null}
               {juniorBrowseHref ? (
-                <Link href={juniorBrowseHref}>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-10 rounded-lg px-5 text-sm font-semibold cursor-pointer border border-gray-300 bg-white text-gray-700 shadow-sm enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
-                  >
-                    Browse Junior Programs
-                  </Button>
-                </Link>
+                <Button
+                  asChild
+                  variant="outline"
+                  size="sm"
+                  className="h-10 rounded-lg px-5 text-sm font-semibold cursor-pointer border border-gray-300 bg-white text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
+                >
+                  <Link href={juniorBrowseHref}>Browse Junior Programs</Link>
+                </Button>
               ) : null}
             </div>
           </div>
@@ -442,8 +485,8 @@ export default function CartContent() {
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="min-h-[calc(100svh-5.5rem)] bg-gray-100 flex flex-col">
-        <div className="w-[92%] max-w-6xl mx-auto py-5 md:py-10 flex-1">
+      <div className="min-h-[calc(100svh-5.5rem)] w-full overflow-x-clip bg-gray-100 flex flex-col">
+        <div className="w-full px-4 sm:w-[92%] sm:px-0 max-w-6xl mx-auto py-5 md:py-10 flex-1">
           <div className="max-w-6xl mx-auto">
             {/* Header */}
             <div className="flex items-center justify-between gap-2 mb-4 md:mb-8">
@@ -462,37 +505,34 @@ export default function CartContent() {
               </Button>
             </div>
 
-            {priceUpdates.length > 0 && (
-              <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                <p className="font-semibold mb-1">Prices updated</p>
-                <ul className="list-disc pl-5 space-y-0.5">
-                  {priceUpdates.map((update, idx) => (
-                    <li key={idx}>
-                      {update.programName}: ${update.oldPrice} → $
-                      {update.newPrice}
-                    </li>
-                  ))}
-                </ul>
+            {generalValidationError && (
+              <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <p>{generalValidationError}</p>
               </div>
             )}
 
-            <div className="grid lg:grid-cols-3 gap-8">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
               {/* Cart items: one card, separators between programs */}
-              <div className="lg:col-span-2">
+              <div className="lg:col-span-2 min-w-0">
                 <Card className="overflow-hidden bg-white shadow-md">
                   {items.map((item, index) => {
                     const scheduleInfo = item.session
                       ? formatSessionSchedule(item.session.schedule)
                       : null;
 
-                    const privateInfo =
-                      PRIVATE_INSTRUCTION_IDS.includes(item.programId)
-                        ? formatSlotMetadata(item.metadata)
-                        : null;
+                    const isPrivate =
+                      item.program?.schedulingType === "appointment" ||
+                      PRIVATE_INSTRUCTION_IDS.includes(item.programId);
+
+                    const privateInfo = isPrivate
+                      ? formatSlotMetadata(item.metadata)
+                      : null;
 
                     const isSeries =
-                      item.program?.schedulingType === "series" ||
-                      SERIES_PROGRAM_IDS.includes(item.programId);
+                      item.program
+                        ? item.program.schedulingType === "series"
+                        : SERIES_PROGRAM_IDS.includes(item.programId);
 
                     const seriesInfo = isSeries
                       ? formatSlotMetadata(item.metadata)
@@ -503,17 +543,19 @@ export default function CartContent() {
                         (privateInfo.coachesCount ?? 0) > 0
                       : false;
 
-                    const isPrivate = PRIVATE_INSTRUCTION_IDS.includes(
-                      item.programId,
-                    );
                     const playerLimits = getCartItemOnCourseLimits(item);
 
                     const showFullSessionSchedule =
                       scheduleInfo && !seriesInfo && !privateInfo;
 
-                    const programImage =
-                      item.program?.imageUrl ||
-                      PROGRAM_IMAGE_MAP[item.programId];
+                    const programImage = resolveProgramImage(
+                      item.program?.imageUrl,
+                      item.programId,
+                    );
+                    const isContainImage = shouldContainProgramImage(
+                      item.program?.imageUrl,
+                      item.programId,
+                    );
 
                     // Calculate availability
                     let maxQuantity = Infinity;
@@ -543,6 +585,7 @@ export default function CartContent() {
 
                     const hasError =
                       validationErrors[item.id] ||
+                      quantityErrors[item.id] ||
                       hasInsufficientQuantity ||
                       isSoldOut;
 
@@ -564,16 +607,27 @@ export default function CartContent() {
                               : ""
                           }`}
                         >
-                          <div className="flex flex-row gap-3 sm:gap-5">
+                          <div className="flex flex-col items-center text-center sm:flex-row sm:items-start sm:text-left gap-3 sm:gap-5">
                             {/* Program Image */}
-                            <div className="relative h-16 w-16 sm:h-24 sm:w-24 shrink-0 overflow-hidden rounded-lg bg-gray-100">
+                            <div
+                              className={`relative h-20 w-20 sm:h-24 sm:w-24 shrink-0 overflow-hidden rounded-lg ${
+                                isContainImage
+                                  ? "bg-white border border-gray-100"
+                                  : "bg-gray-100"
+                              }`}
+                            >
                               {programImage ? (
                                 <Image
                                   src={programImage}
                                   alt={item.program?.name || "Program"}
                                   fill
-                                  className="object-cover"
-                                  sizes="(max-width: 639px) 64px, 96px"
+                                  quality={95}
+                                  className={
+                                    isContainImage
+                                      ? "object-contain p-1"
+                                      : "object-cover"
+                                  }
+                                  sizes="640px"
                                   priority
                                 />
                               ) : (
@@ -588,20 +642,20 @@ export default function CartContent() {
                             </div>
 
                             {/* Program Details */}
-                            <div className="flex-1 min-w-0">
+                            <div className="w-full sm:flex-1 min-w-0">
                               <div className="min-w-0">
-                                <h3 className="font-bold text-gray-800 text-sm sm:text-base leading-snug">
+                                <h3 className="font-bold text-gray-800 text-base leading-snug">
                                   {item.program?.name || "Program"}
                                 </h3>
 
                                 {item.session && (
                                   <div className="mt-1 space-y-0.5 text-xs text-gray-600">
-                                    <p className="font-medium text-gray-700 truncate">
+                                    <p className="font-medium text-gray-700 break-words">
                                       {item.session.name}
                                     </p>
                                     {showFullSessionSchedule &&
                                       scheduleInfo.sessionGroups.map(
-                                        (group: any, idx: number) => (
+                                        (group, idx) => (
                                           <p key={idx} className="leading-snug text-gray-500">
                                             <span className="text-gray-700">
                                               {group.dayLabel}, {group.timeRange}
@@ -619,7 +673,7 @@ export default function CartContent() {
                                 {seriesInfo && (
                                   <div className="mt-1 space-y-0.5 text-xs text-gray-500">
                                     {seriesInfo.groups.map(
-                                      (group: any, idx: number) => (
+                                      (group, idx) => (
                                         <p key={idx} className="leading-snug">
                                           <span className="text-gray-700">
                                             {group.dayLabel}, {group.timeRange}
@@ -661,7 +715,7 @@ export default function CartContent() {
                                       </span>
                                     </p>
                                     {privateInfo.groups.map(
-                                      (group: any, idx: number) => (
+                                      (group, idx) => (
                                         <p key={idx} className="leading-snug">
                                           <span className="text-gray-700">
                                             {group.dayLabel}, {group.timeRange}
@@ -676,9 +730,14 @@ export default function CartContent() {
                                 )}
                               </div>
 
-                              <div className="flex flex-row items-end justify-between w-full mt-2.5 pt-2.5 sm:mt-3.5 sm:pt-3 border-t border-gray-100 gap-2">
+                              <div className="flex flex-row items-center sm:items-end justify-between w-full mt-3 pt-3 sm:mt-3.5 sm:pt-3 border-t border-gray-100 gap-2 select-none text-left">
                                 {/* Quantity Controls */}
-                                <div className="flex items-center gap-2 sm:gap-2.5">
+                                <div
+                                  className="flex items-center gap-2 sm:gap-2.5"
+                                  onMouseDown={(e) => {
+                                    if (e.detail > 1) e.preventDefault();
+                                  }}
+                                >
                                   {(() => {
                                     const minQuantity = isPrivate
                                       ? playerLimits.min
@@ -687,37 +746,60 @@ export default function CartContent() {
                                       item.quantity <= minQuantity;
 
                                     return isAtMinimum ? (
-                                      <Tooltip>
-                                        <TooltipTrigger asChild>
-                                          <span
-                                            tabIndex={0}
-                                            className="inline-flex cursor-not-allowed"
-                                          >
-                                            <button
-                                              disabled
-                                              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-200 text-gray-300 pointer-events-none"
-                                              aria-label="Decrease quantity"
+                                      minQuantity > 1 ? (
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <span
+                                              tabIndex={0}
+                                              className="inline-flex cursor-not-allowed"
                                             >
-                                              <Minus size={14} />
-                                            </button>
-                                          </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="bottom">
-                                          <p>
-                                            {isPrivate
-                                              ? `Minimum ${minQuantity} player${minQuantity !== 1 ? "s" : ""} for this package`
-                                              : "Minimum 1 player for this package"}
-                                          </p>
-                                        </TooltipContent>
-                                      </Tooltip>
+                                              <button
+                                                disabled
+                                                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-200 text-gray-300 pointer-events-none"
+                                                aria-label="Decrease quantity"
+                                              >
+                                                <Minus size={14} />
+                                              </button>
+                                            </span>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="bottom">
+                                            <p>
+                                              {`Minimum ${minQuantity} golfers for this package`}
+                                            </p>
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      ) : (
+                                        <span className="inline-flex cursor-not-allowed">
+                                          <button
+                                            disabled
+                                            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-200 text-gray-300 pointer-events-none"
+                                            aria-label="Decrease quantity"
+                                          >
+                                            <Minus size={14} />
+                                          </button>
+                                        </span>
+                                      )
                                     ) : (
                                       <button
-                                        onClick={() =>
-                                          updateQuantity(
+                                        onClick={async () => {
+                                          setValidationErrors((prev) => {
+                                            if (!prev[item.id]) return prev;
+                                            const next = { ...prev };
+                                            delete next[item.id];
+                                            return next;
+                                          });
+                                          setQuantityErrors((prev) => {
+                                            if (!prev[item.id]) return prev;
+                                            const next = { ...prev };
+                                            delete next[item.id];
+                                            return next;
+                                          });
+                                          setGeneralValidationError(null);
+                                          await updateQuantity(
                                             item.id,
                                             item.quantity - 1,
-                                          )
-                                        }
+                                          );
+                                        }}
                                         className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-300 enabled:hover:bg-gray-100 cursor-pointer"
                                         aria-label="Decrease quantity"
                                       >
@@ -730,7 +812,7 @@ export default function CartContent() {
                                       {item.quantity}
                                     </span>
                                     <span className="text-[11px] text-gray-500 leading-none selection:bg-transparent">
-                                      Player{item.quantity !== 1 ? "s" : ""}
+                                      Golfer{item.quantity !== 1 ? "s" : ""}
                                     </span>
                                   </div>
                                   {(() => {
@@ -781,7 +863,7 @@ export default function CartContent() {
                                           <TooltipContent side="bottom">
                                             <p>
                                               {isFixedPrivatePackage
-                                                ? "Player count is fixed for this package"
+                                                ? "Golfer count is fixed for this package"
                                                 : "Maximum capacity reached"}
                                             </p>
                                           </TooltipContent>
@@ -827,10 +909,24 @@ export default function CartContent() {
                                             item.quantity + 1,
                                           );
                                           if (!res.success && res.error) {
-                                            setValidationErrors((prev) => ({
+                                            setQuantityErrors((prev) => ({
                                               ...prev,
                                               [item.id]: res.error!,
                                             }));
+                                          } else {
+                                            setValidationErrors((prev) => {
+                                              if (!prev[item.id]) return prev;
+                                              const next = { ...prev };
+                                              delete next[item.id];
+                                              return next;
+                                            });
+                                            setQuantityErrors((prev) => {
+                                              if (!prev[item.id]) return prev;
+                                              const next = { ...prev };
+                                              delete next[item.id];
+                                              return next;
+                                            });
+                                            setGeneralValidationError(null);
                                           }
                                         }}
                                         className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-300 enabled:hover:bg-gray-100 cursor-pointer"
@@ -849,14 +945,29 @@ export default function CartContent() {
                                   </p>
                                   <div className="flex items-center gap-2 mt-0.5">
                                     {!playerLimits.isOnCourse && item.quantity > 1 && (
-                                      <span className="text-[11px] text-gray-500">
-                                        ${item.priceAtAdd} ea
+                                      <span className="text-[11px] text-gray-500 tabular-nums">
+                                        ${formatPrice(Number(item.priceAtAdd))} ea
                                       </span>
                                     )}
                                     <button
                                       type="button"
-                                      onClick={() => removeItem(item.id)}
-                                      className="text-xs text-gray-500 underline underline-offset-2 hover:text-red-600 transition-colors cursor-pointer"
+                                      onClick={() => {
+                                        setValidationErrors((prev) => {
+                                          if (!prev[item.id]) return prev;
+                                          const next = { ...prev };
+                                          delete next[item.id];
+                                          return next;
+                                        });
+                                        setQuantityErrors((prev) => {
+                                          if (!prev[item.id]) return prev;
+                                          const next = { ...prev };
+                                          delete next[item.id];
+                                          return next;
+                                        });
+                                        setGeneralValidationError(null);
+                                        removeItem(item.id);
+                                      }}
+                                      className="text-xs text-gray-500 underline underline-offset-2 hover:text-red-600 transition-colors cursor-pointer py-1.5 px-1.5 -my-1 -mr-1.5"
                                     >
                                       Remove
                                     </button>
@@ -866,6 +977,7 @@ export default function CartContent() {
                             </div>
                           </div>
                           {(validationErrors[item.id] ||
+                            quantityErrors[item.id] ||
                             hasInsufficientQuantity ||
                             isSoldOut) && (
                             <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-md flex items-start gap-2.5 text-red-700 animate-in fade-in slide-in-from-top-2">
@@ -876,6 +988,7 @@ export default function CartContent() {
                                 </p>
                                 <p className="text-xs sm:text-sm mt-0.5">
                                   {validationErrors[item.id] ||
+                                    quantityErrors[item.id] ||
                                     item.availability?.error ||
                                     (isSoldOut
                                       ? "This item is sold out or unavailable."
@@ -966,36 +1079,55 @@ export default function CartContent() {
                         <span>Subtotal</span>
                         <span>${formatPrice(total)}</span>
                       </div>
-                      {appliedDiscount?.type === "promo" && discountAmount > 0 && (
-                        <div className="flex justify-between text-sm text-green-600">
-                          <span>Promo ({appliedDiscount.code})</span>
-                          <span className="font-medium">
-                            -${formatPrice(discountAmount)}
+                      {appliedPromo && promoDiscountAmount > 0 && (
+                        <div className="flex items-start justify-between gap-2 text-sm text-green-600">
+                          <span className="min-w-0 break-words">
+                            Promo ({appliedPromo.code})
+                          </span>
+                          <span className="font-medium shrink-0 tabular-nums">
+                            -${formatPrice(promoDiscountAmount)}
                           </span>
                         </div>
                       )}
                       {taxAmount > 0 && (
                         <div className="flex justify-between text-sm text-gray-600">
-                          <span>Taxes &amp; Fees</span>
+                          <span>
+                            {taxInclusive ? "Sales tax (included)" : "Taxes & Fees"}
+                          </span>
                           <span>${formatPrice(taxAmount)}</span>
                         </div>
                       )}
-                      {appliedDiscount?.type === "gift_card" &&
-                        discountAmount > 0 && (
-                          <div className="flex justify-between text-sm text-green-600">
-                            <span>
-                              Gift Card ({appliedDiscount.code.slice(0, 4)}...)
+                      {giftCardAllocations
+                        .filter((entry) => entry.amount > 0)
+                        .map(({ card, amount }) => (
+                          <div
+                            key={card.discountId}
+                            className="flex items-start justify-between gap-2 text-sm text-green-600"
+                          >
+                            <span className="leading-snug">
+                              Gift Card{" "}
+                              <span className="font-mono text-xs whitespace-nowrap">
+                                ({formatGiftCardCode(card.code)})
+                              </span>
                             </span>
-                            <span className="font-medium">
-                              -${formatPrice(discountAmount)}
+                            <span className="font-medium shrink-0 tabular-nums">
+                              -${formatPrice(amount)}
                             </span>
                           </div>
-                        )}
+                        ))}
+                      {waivedAmount > 0 && (
+                        <div className="flex justify-between text-sm text-green-600">
+                          <span>Balance Waived</span>
+                          <span className="font-medium">
+                            -${formatPrice(waivedAmount)}
+                          </span>
+                        </div>
+                      )}
                       <div className="border-t border-gray-200 pt-3">
                         <div className="flex justify-between text-2xl font-bold text-gray-800">
                           <span>Total</span>
                           <span className="text-green-700">
-                            ${formatPrice(finalTotal)}
+                            ${formatPrice(displayFinalTotal)}
                           </span>
                         </div>
                       </div>
@@ -1005,7 +1137,12 @@ export default function CartContent() {
                   <Button
                     size="sm"
                     onClick={handleProceedToCheckout}
-                    disabled={isValidating}
+                    disabled={
+                      isValidating ||
+                      isProceedingToCheckout ||
+                      isMutating ||
+                      hasBlockingItemErrors
+                    }
                     className="w-full h-11 rounded-lg bg-orange-500 enabled:hover:bg-orange-600 text-white px-5 text-sm font-semibold shadow-sm enabled:hover:shadow cursor-pointer transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:shadow-none disabled:cursor-not-allowed"
                   >
                     Proceed to Checkout
@@ -1033,8 +1170,9 @@ export default function CartContent() {
             paddingBottom: "env(safe-area-inset-bottom, 0px)",
           }}
         >
+          <div className="max-h-[55svh] overflow-y-auto">
           <div className="border-b border-gray-100 bg-gray-50/70">
-            <div className="mx-auto w-[92%] max-w-6xl py-2">
+            <div className="mx-auto w-full px-4 sm:w-[92%] sm:px-0 max-w-6xl py-2">
               <DiscountSection />
             </div>
           </div>
@@ -1048,44 +1186,64 @@ export default function CartContent() {
                 transition={{ duration: 0.2, ease: "easeOut" }}
                 className="overflow-hidden border-b border-gray-100 bg-white"
               >
-                <div className="mx-auto w-[92%] max-w-6xl py-2.5 space-y-1.5">
+                <div className="mx-auto w-full px-4 sm:w-[92%] sm:px-0 max-w-6xl py-2.5 space-y-1.5">
                   <div className="flex justify-between text-xs text-gray-600">
                     <span>Subtotal</span>
                     <span className="tabular-nums">${formatPrice(total)}</span>
                   </div>
-                  {appliedDiscount?.type === "promo" && discountAmount > 0 && (
-                    <div className="flex justify-between text-xs text-green-600">
-                      <span>Promo ({appliedDiscount.code})</span>
-                      <span className="font-medium tabular-nums">
-                        -${formatPrice(discountAmount)}
+                  {appliedPromo && promoDiscountAmount > 0 && (
+                    <div className="flex items-start justify-between gap-2 text-xs text-green-600">
+                      <span className="min-w-0 break-words">
+                        Promo ({appliedPromo.code})
+                      </span>
+                      <span className="font-medium shrink-0 tabular-nums">
+                        -${formatPrice(promoDiscountAmount)}
                       </span>
                     </div>
                   )}
                   {taxAmount > 0 && (
                     <div className="flex justify-between text-xs text-gray-600">
-                      <span>Taxes &amp; Fees</span>
+                      <span>
+                        {taxInclusive ? "Sales tax (included)" : "Taxes & Fees"}
+                      </span>
                       <span className="tabular-nums">
                         ${formatPrice(taxAmount)}
                       </span>
                     </div>
                   )}
-                  {appliedDiscount?.type === "gift_card" &&
-                    discountAmount > 0 && (
-                      <div className="flex justify-between text-xs text-green-600">
-                        <span>
-                          Gift Card ({appliedDiscount.code.slice(0, 4)}...)
+                  {giftCardAllocations
+                    .filter((entry) => entry.amount > 0)
+                    .map(({ card, amount }) => (
+                      <div
+                        key={card.discountId}
+                        className="flex items-start justify-between gap-2 text-xs text-green-600"
+                      >
+                        <span className="leading-snug">
+                          Gift Card{" "}
+                          <span className="font-mono whitespace-nowrap">
+                            ({formatGiftCardCode(card.code)})
+                          </span>
                         </span>
-                        <span className="font-medium tabular-nums">
-                          -${formatPrice(discountAmount)}
+                        <span className="font-medium shrink-0 tabular-nums">
+                          -${formatPrice(amount)}
                         </span>
                       </div>
-                    )}
+                    ))}
+                  {waivedAmount > 0 && (
+                    <div className="flex justify-between text-xs text-green-600">
+                      <span>Balance Waived</span>
+                      <span className="font-medium tabular-nums">
+                        -${formatPrice(waivedAmount)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </motion.div>
             )}
           </AnimatePresence>
+          </div>
 
-          <div className="mx-auto w-[92%] max-w-6xl py-2.5">
+          <div className="mx-auto w-full px-4 sm:w-[92%] sm:px-0 max-w-6xl py-2.5">
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -1103,14 +1261,19 @@ export default function CartContent() {
                     />
                   </span>
                   <p className="text-lg font-bold text-green-700 tabular-nums leading-tight mt-0.5">
-                    ${formatPrice(finalTotal)}
+                    ${formatPrice(displayFinalTotal)}
                   </p>
                 </div>
               </button>
               <Button
                 size="sm"
                 onClick={handleProceedToCheckout}
-                disabled={isValidating}
+                disabled={
+                  isValidating ||
+                  isProceedingToCheckout ||
+                  isMutating ||
+                  hasBlockingItemErrors
+                }
                 className="h-10 flex-1 rounded-lg bg-orange-500 enabled:hover:bg-orange-600 text-white px-4 text-sm font-semibold cursor-pointer shadow-sm enabled:hover:shadow transition-colors disabled:bg-gray-300 disabled:text-gray-500 disabled:opacity-100 disabled:shadow-none disabled:cursor-not-allowed"
               >
                 Checkout

@@ -5,7 +5,7 @@ import { DevelopmentalCampClient } from "./DevelopmentalCampClient";
 import { JuniorProgramPageWrapper } from "@/app/components/JuniorProgramPageWrapper";
 import { ProgramFeaturesAndDetails } from "@/app/components/ProgramFeaturesAndDetails";
 import { parseSchedule } from "@/lib/session-schedule";
-import type { ProgramSession } from "@/db/schema";
+import type { ProgramSession } from "@/lib/program-types";
 
 interface DevelopmentalCampPageClientProps {
   imageUrl?: string | undefined;
@@ -61,7 +61,9 @@ export function DevelopmentalCampPageClient({
                 id: s.id,
                 name: s.name,
                 startDate,
-                isBooked: (s as ProgramSession & { isBooked?: boolean }).isBooked,
+                isBooked: s.isBooked,
+                spotsRemaining:
+                  s.spotsRemaining ?? Math.max(0, s.capacity - s.enrolledCount),
                 schedule,
               };
             })}

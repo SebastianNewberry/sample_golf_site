@@ -42,6 +42,7 @@ export default async function JuniorDevelopmentalSeries({
               }}
               sessions={record.sessions}
               slotEnrollmentData={record.slotEnrollment}
+              initialSessionId={sessionId}
             />
           ) : (
             <DevelopmentalSeriesPageWrapper
@@ -49,6 +50,8 @@ export default async function JuniorDevelopmentalSeries({
               programName={record.program.name}
               programPrice={parseFloat(record.program.price)}
               duration={record.program.duration}
+              description={record.program.description}
+              imageUrl={record.program.imageUrl}
               sessions={record.sessions}
               features={record.program.features || []}
               details={record.program.details || []}

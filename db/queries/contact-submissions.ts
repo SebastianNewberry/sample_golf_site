@@ -3,7 +3,7 @@ import 'server-only';
 import { db } from "@/db";
 import { contactSubmission } from "@/db/schema";
 import type { NewContactSubmission } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 
 /**
  * Insert a new contact submission into the database
@@ -20,7 +20,7 @@ export async function getAllContactSubmissions() {
   return await db
     .select()
     .from(contactSubmission)
-    .orderBy(contactSubmission.createdAt);
+    .orderBy(desc(contactSubmission.createdAt));
 }
 
 /**

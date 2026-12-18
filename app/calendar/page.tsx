@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
-import { and, count, eq } from "drizzle-orm";
-import { fromZonedTime } from "date-fns-tz";
+import { count, eq, sql } from "drizzle-orm";
+import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
 import { db } from "@/db";
 import {
   adultRegistration,
@@ -20,11 +20,13 @@ import {
   parseLocalDate,
 } from "@/lib/session-schedule";
 import {
+  getProgramById,
   getProgramsWithSessions,
   getProgramVisibility,
 } from "@/db/queries/programs";
+import { parsePricingOptions } from "@/lib/pricing-options";
 import { getPrivateInstructionSlots } from "@/db/queries/private-instruction";
-import { mergeSlotsToIntervals } from "@/lib/availability";
+import { getBookablePrivateWindows } from "@/lib/purchase-availability";
 import {
   ADULT_PRIVATE_INSTRUCTION_DESCRIPTION,
   JUNIOR_PRIVATE_INSTRUCTION_DESCRIPTION,
@@ -128,7 +130,7 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
     db
       .select({
         sessionId: seriesSlotEnrollment.programSessionId,
-        slotDate: seriesSlotEnrollment.slotDate,
+        slotDate: sql<string>`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
         slotStartTime: seriesSlotEnrollment.slotStartTime,
         enrolled: count(),
       })
@@ -136,7 +138,7 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
       .where(eq(seriesSlotEnrollment.status, "confirmed"))
       .groupBy(
         seriesSlotEnrollment.programSessionId,
-        seriesSlotEnrollment.slotDate,
+        sql`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
         seriesSlotEnrollment.slotStartTime,
       ),
   ]);
@@ -154,7 +156,7 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
   const seriesSlotMap = new Map<string, number>();
   for (const row of seriesSlotCounts) {
     const key = `${row.sessionId}|${normalizeDateString(row.slotDate)}|${row.slotStartTime}`;
-    seriesSlotMap.set(key, Number(row.enrolled));
+    seriesSlotMap.set(key, (seriesSlotMap.get(key) ?? 0) + Number(row.enrolled));
   }
 
   const processAudience = (
@@ -162,8 +164,14 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
     audience: "adult" | "junior",
   ) => {
     const color = audience === "adult" ? "#f97316" : "#22c55e";
-    const enrolledMap =
-      audience === "adult" ? adultEnrolledMap : juniorEnrolledMap;
+    // Seats taken = paid adult + paid junior registrations (matches checkout capacity checks)
+    const enrolledMap = {
+      get: (sessionId: string): number | undefined => {
+        const a = adultEnrolledMap.get(sessionId);
+        const j = juniorEnrolledMap.get(sessionId);
+        return a === undefined && j === undefined ? undefined : (a ?? 0) + (j ?? 0);
+      },
+    };
 
     for (const prog of programs) {
       // Skip appointment/private programs here — their availability is rendered cleanly below
@@ -190,11 +198,22 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
         if (schedule && schedule.length > 0) {
           schedule.forEach((sessionDate, index) => {
             const normDate = normalizeDateString(sessionDate.date);
+            const slotStartDt = fromZonedTime(
+              `${normDate} ${sessionDate.startTime}`,
+              "America/New_York",
+            );
             const slotEndDt = fromZonedTime(
               `${normDate} ${sessionDate.endTime}`,
               "America/New_York",
             );
-            if (slotEndDt <= now) return;
+            if (
+              Number.isNaN(slotStartDt.getTime()) ||
+              Number.isNaN(slotEndDt.getTime())
+            ) {
+              return;
+            }
+            // Cut off series slots at startTime (matching booking validation) and group slots at endTime
+            if (isSeries ? slotStartDt <= now : slotEndDt <= now) return;
 
             let capacityLabel = "";
             if (isSeries) {
@@ -236,7 +255,20 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
             });
           });
         } else {
-          if (new Date(session.endDate) <= now) continue;
+          const endDt = new Date(session.endDate);
+          const startDt = new Date(session.startDate);
+          if (Number.isNaN(endDt.getTime()) || Number.isNaN(startDt.getTime())) {
+            continue;
+          }
+          const todayEst = formatInTimeZone(now, "America/New_York", "yyyy-MM-dd");
+          const endIsoDate = endDt.toISOString().endsWith("T00:00:00.000Z")
+            ? endDt.toISOString().slice(0, 10)
+            : formatInTimeZone(endDt, "America/New_York", "yyyy-MM-dd");
+          if (endIsoDate < todayEst) continue;
+          const startIsoDate = startDt.toISOString().endsWith("T00:00:00.000Z")
+            ? startDt.toISOString().slice(0, 10)
+            : formatInTimeZone(startDt, "America/New_York", "yyyy-MM-dd");
+
           const enrolled = enrolledMap.get(session.id) ?? 0;
           const remaining = Math.max(0, session.capacity - enrolled);
           const capacityLabel = groupSessionStarted
@@ -245,9 +277,6 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
               ? "Full"
               : `${remaining}/${session.capacity} ${remaining === 1 ? "spot" : "spots"} left`;
 
-          const startIsoDate = new Date(session.startDate)
-            .toISOString()
-            .split("T")[0];
           events.push({
             id: session.id,
             title: prog.name,
@@ -255,7 +284,7 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
             programType: audience,
             color,
             startTime: "TBD",
-            endTime: "TBD",
+            endTime: "",
             sessionName: `${session.name} (${capacityLabel})`,
             programDescription: prog.description,
             url: baseUrl,
@@ -281,25 +310,39 @@ async function addPrivateInstructionEvents(
     "/junior-programs/private-instruction",
   );
 
+  const getMinDurationMinutes = (pricingOptionsRaw: unknown): number => {
+    const options = parsePricingOptions(pricingOptionsRaw);
+    const durations = options
+      .map((opt) => Number(opt.durationMinutes))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    return durations.length > 0 ? Math.min(...durations) : 60;
+  };
+
   if (adultPrivate && isIdActive(adultPrivate.id)) {
-    const adultAvailableSlots = await getPrivateInstructionSlots("adult");
-    const adultIntervals = mergeSlotsToIntervals(adultAvailableSlots);
+    const [adultAvailableSlots, adultProgram] = await Promise.all([
+      getPrivateInstructionSlots("adult"),
+      getProgramById(adultPrivate.id),
+    ]);
+    const minAdultMinutes = getMinDurationMinutes(adultProgram?.pricingOptions);
+    const adultWindows = getBookablePrivateWindows(
+      adultAvailableSlots,
+      minAdultMinutes,
+    );
+    const adultByDate = new Map<string, string[]>();
+    for (const w of adultWindows) {
+      const list = adultByDate.get(w.date) ?? [];
+      list.push(`${formatTime12h(w.startTime)} - ${formatTime12h(w.endTime)}`);
+      adultByDate.set(w.date, list);
+    }
 
-    Object.entries(adultIntervals).forEach(([dateKey, intervals]) => {
-      const formattedIntervals = intervals
-        .map((interval) => {
-          const [start, end] = interval.split("-");
-          return `${formatTime12h(start)} - ${formatTime12h(end)}`;
-        })
-        .join(", ");
-
+    adultByDate.forEach((formattedList, dateKey) => {
       events.push({
         id: `adult-private-${dateKey}`,
         title: `Adult Private Instruction`,
         date: parseLocalDate(dateKey),
         programType: "adult",
         color: "#ea580c", // Dark Orange
-        startTime: formattedIntervals,
+        startTime: formattedList.join(", "),
         endTime: "",
         sessionName: "",
         programDescription: ADULT_PRIVATE_INSTRUCTION_DESCRIPTION,
@@ -309,24 +352,30 @@ async function addPrivateInstructionEvents(
   }
 
   if (juniorPrivate && isIdActive(juniorPrivate.id)) {
-    const juniorAvailableSlots = await getPrivateInstructionSlots("junior");
-    const juniorIntervals = mergeSlotsToIntervals(juniorAvailableSlots);
+    const [juniorAvailableSlots, juniorProgram] = await Promise.all([
+      getPrivateInstructionSlots("junior"),
+      getProgramById(juniorPrivate.id),
+    ]);
+    const minJuniorMinutes = getMinDurationMinutes(juniorProgram?.pricingOptions);
+    const juniorWindows = getBookablePrivateWindows(
+      juniorAvailableSlots,
+      minJuniorMinutes,
+    );
+    const juniorByDate = new Map<string, string[]>();
+    for (const w of juniorWindows) {
+      const list = juniorByDate.get(w.date) ?? [];
+      list.push(`${formatTime12h(w.startTime)} - ${formatTime12h(w.endTime)}`);
+      juniorByDate.set(w.date, list);
+    }
 
-    Object.entries(juniorIntervals).forEach(([dateKey, intervals]) => {
-      const formattedIntervals = intervals
-        .map((interval) => {
-          const [start, end] = interval.split("-");
-          return `${formatTime12h(start)} - ${formatTime12h(end)}`;
-        })
-        .join(", ");
-
+    juniorByDate.forEach((formattedList, dateKey) => {
       events.push({
         id: `junior-private-${dateKey}`,
         title: `Junior Private Instruction`,
         date: parseLocalDate(dateKey),
         programType: "junior",
         color: "#15803d", // Darker green
-        startTime: formattedIntervals,
+        startTime: formattedList.join(", "),
         endTime: "",
         sessionName: "",
         programDescription: JUNIOR_PRIVATE_INSTRUCTION_DESCRIPTION,
@@ -343,10 +392,12 @@ export default async function CalendarPage() {
   await addPrivateInstructionEvents(events, isIdActive);
 
   const adultLegend = PROGRAM_CATALOG.filter(
-    (entry) => entry.type === "adult" && isIdActive(entry.id),
+    (entry) =>
+      entry.type === "adult" && entry.showInNav !== false && isIdActive(entry.id),
   );
   const juniorLegend = PROGRAM_CATALOG.filter(
-    (entry) => entry.type === "junior" && isIdActive(entry.id),
+    (entry) =>
+      entry.type === "junior" && entry.showInNav !== false && isIdActive(entry.id),
   );
 
   return (
@@ -362,7 +413,7 @@ export default async function CalendarPage() {
             </p>
           </div>
 
-          <div className="bg-white rounded-xl shadow-lg p-6">
+          <div className="bg-white rounded-xl shadow-lg p-3 sm:p-6">
             <ProgramCalendar events={events} maxHeight="650px" />
           </div>
 
