@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { checkSessionAvailability } from "@/app/actions/cart";
@@ -17,6 +17,10 @@ interface BuyNowButtonProps {
   size?: "default" | "sm" | "lg" | "icon";
   children?: React.ReactNode;
   disabled?: boolean;
+  /** Optional shared synchronous lock across sibling Add to Cart / Buy Now buttons. */
+  sharedLockRef?: React.MutableRefObject<boolean>;
+  onBusyChange?: (busy: boolean) => void;
+  onAvailabilityRefresh?: () => void;
 }
 
 export function BuyNowButton({
@@ -29,24 +33,42 @@ export function BuyNowButton({
   children,
   disabled = false,
   quantity = 1,
+  sharedLockRef,
+  onBusyChange,
+  onAvailabilityRefresh,
 }: BuyNowButtonProps) {
   const [isLoading, setIsLoading] = useState(false);
+  const submittingRef = useRef(false);
   const router = useRouter();
   const { addItem, items, isAddingToCart } = useCart();
 
   useEffect(() => {
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
+        submittingRef.current = false;
+        if (sharedLockRef) sharedLockRef.current = false;
+        onBusyChange?.(false);
         setIsLoading(false);
       }
     };
     window.addEventListener("pageshow", handlePageShow);
     return () => window.removeEventListener("pageshow", handlePageShow);
-  }, []);
+  }, [sharedLockRef, onBusyChange]);
 
   const handleBuyNow = async () => {
-    if (disabled || isLoading || isAddingToCart) return;
+    if (
+      disabled ||
+      isLoading ||
+      isAddingToCart ||
+      submittingRef.current ||
+      sharedLockRef?.current
+    ) {
+      return;
+    }
 
+    submittingRef.current = true;
+    if (sharedLockRef) sharedLockRef.current = true;
+    onBusyChange?.(true);
     setIsLoading(true);
     let didRedirect = false;
 
@@ -79,7 +101,8 @@ export function BuyNowButton({
                 ? "Sorry, no more spots available."
                 : `Only ${maxCanAdd} ${maxCanAdd === 1 ? "spot is" : "spots are"} available.`,
           );
-          setIsLoading(false);
+          onAvailabilityRefresh?.();
+          router.refresh();
           return;
         }
       }
@@ -98,12 +121,17 @@ export function BuyNowButton({
       } else {
         console.error("Failed to add to cart:", result.error);
         alert(result.error || "Failed to proceed to checkout. Please try again.");
+        onAvailabilityRefresh?.();
+        router.refresh();
       }
     } catch (error) {
       console.error("Error during buy now:", error);
       alert("An error occurred. Please try again.");
     } finally {
       if (!didRedirect) {
+        submittingRef.current = false;
+        if (sharedLockRef) sharedLockRef.current = false;
+        onBusyChange?.(false);
         setIsLoading(false);
       }
     }

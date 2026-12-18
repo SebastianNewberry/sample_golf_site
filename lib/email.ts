@@ -233,6 +233,90 @@ function formatSessionDatesHtml(sessionDates?: SessionDate[]): string {
 }
 
 
+interface CoalescedRegistrationGroup {
+  programName: string;
+  registrationType: "adult" | "junior";
+  sessionInfo?: string;
+  sessionDates?: SessionDate[];
+  startDate?: Date;
+  items: RegistrationItem[];
+  totalPrice: string;
+}
+
+function getRegistrationGroupKey(item: RegistrationItem): string {
+  const datesKey =
+    item.sessionDates && item.sessionDates.length > 0
+      ? item.sessionDates.map(formatSessionDateCartStyle).join("||")
+      : "";
+  return [
+    item.programName.trim(),
+    item.registrationType,
+    (item.sessionInfo ?? "").trim(),
+    datesKey,
+  ].join("##");
+}
+
+function coalesceRegistrationItems(
+  items: RegistrationItem[],
+): CoalescedRegistrationGroup[] {
+  const groups: CoalescedRegistrationGroup[] = [];
+  const byKey = new Map<string, CoalescedRegistrationGroup>();
+
+  for (const item of items) {
+    const key = getRegistrationGroupKey(item);
+    const existing = byKey.get(key);
+    const itemCents = Math.round((parseFloat(item.price) || 0) * 100);
+    if (existing) {
+      existing.items.push(item);
+      const prevCents = Math.round((parseFloat(existing.totalPrice) || 0) * 100);
+      existing.totalPrice = ((prevCents + itemCents) / 100).toFixed(2);
+    } else {
+      const group: CoalescedRegistrationGroup = {
+        programName: item.programName,
+        registrationType: item.registrationType,
+        sessionInfo: item.sessionInfo,
+        sessionDates: item.sessionDates,
+        startDate: item.startDate,
+        items: [item],
+        totalPrice: (itemCents / 100).toFixed(2),
+      };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+  }
+
+  return groups;
+}
+
+function formatEmailPhone(value: string | null | undefined): string {
+  if (!value) return "";
+  const trimmed = value.trim();
+  const rawDigits = trimmed.replace(/\D/g, "");
+  const normalized =
+    rawDigits.length === 11 && rawDigits.startsWith("1")
+      ? rawDigits.slice(1)
+      : rawDigits;
+  if (normalized.length === 10) {
+    return `(${normalized.slice(0, 3)}) ${normalized.slice(3, 6)}-${normalized.slice(6)}`;
+  }
+  return trimmed;
+}
+
+function getItemContactSignature(item: RegistrationItem): string {
+  const fd = item.formData ?? {};
+  if (item.registrationType === "junior") {
+    return [
+      `${fd.primaryContactFirstName ?? ""} ${fd.primaryContactLastName ?? ""}`.trim().toLowerCase(),
+      (fd.primaryContactEmail ?? "").trim().toLowerCase(),
+      formatEmailPhone(fd.primaryContactPhone),
+    ].join("|");
+  }
+  return [
+    (fd.email ?? "").trim().toLowerCase(),
+    formatEmailPhone(fd.phoneNumber),
+  ].join("|");
+}
+
 /**
  * Generate professional HTML email template for registration confirmation
  */
@@ -259,80 +343,190 @@ function generateConfirmationEmailHtml(
           ?.primaryContactFirstName;
   const greetingName = params.greetingName || primaryFirstName || "there";
 
-  const itemsHtml = items
-    .map((item, index) => {
-      const isJunior = item.registrationType === "junior";
-      const participantName = isJunior
-        ? `${escapeHtml(item.formData.childFirstName)} ${escapeHtml(item.formData.childLastName)}`.trim()
-        : `${escapeHtml(item.formData.firstName)} ${escapeHtml(item.formData.lastName)}`.trim();
+  const groupedItems = coalesceRegistrationItems(items);
 
-      const contactLines: string[] = [];
-      if (isJunior) {
-        const parentName = `${escapeHtml(item.formData.primaryContactFirstName)} ${escapeHtml(item.formData.primaryContactLastName)}`.trim();
-        if (parentName) {
-          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Parent/Guardian: ${parentName}</p>`);
-        }
-        if (item.formData.primaryContactEmail) {
-          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(item.formData.primaryContactEmail)}</p>`);
-        }
-        if (item.formData.primaryContactPhone) {
-          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(item.formData.primaryContactPhone)}</p>`);
-        }
-        if (item.formData.childAge !== undefined && item.formData.childAge !== null && String(item.formData.childAge).trim() !== "") {
-          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Child's Age: ${escapeHtml(item.formData.childAge)}</p>`);
-        }
-      } else {
-        if (item.formData.email) {
-          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(item.formData.email)}</p>`);
-        }
-        if (item.formData.phoneNumber) {
-          contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(item.formData.phoneNumber)}</p>`);
-        }
-      }
-      const contactInfo = contactLines.join("\n           ");
+  const itemsHtml = groupedItems
+    .map((group, index) => {
+      const isJunior = group.registrationType === "junior";
+      const quantity = group.items.length;
 
       let sessionHtml = "";
-      if (item.sessionDates && item.sessionDates.length > 0) {
-        const formattedDates = formatSessionDatesHtml(item.sessionDates);
+      if (group.sessionDates && group.sessionDates.length > 0) {
+        const formattedDates = formatSessionDatesHtml(group.sessionDates);
         sessionHtml = `
           <div style="margin: 8px 0;">
-            <p style="margin: 0 0 2px 0; color: #374151; font-size: 14px; font-weight: 500;">Scheduled Session${item.sessionDates.length > 1 ? "s" : ""}:</p>
+            <p style="margin: 0 0 2px 0; color: #374151; font-size: 14px; font-weight: 500;">Scheduled Session${group.sessionDates.length > 1 ? "s" : ""}:</p>
             ${formattedDates}
           </div>
         `;
-      } else if (item.sessionInfo) {
-        sessionHtml = `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Session: ${escapeHtml(item.sessionInfo)}</p>`;
+      } else if (group.sessionInfo) {
+        sessionHtml = `<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Session: ${escapeHtml(group.sessionInfo)}</p>`;
       }
 
-      const location = getLocationByDate(item.startDate);
+      const location = getLocationByDate(group.startDate);
+
+      if (quantity === 1) {
+        const item = group.items[0];
+        const fd = item.formData ?? {};
+        const participantName = isJunior
+          ? `${escapeHtml(fd.childFirstName)} ${escapeHtml(fd.childLastName)}`.trim()
+          : `${escapeHtml(fd.firstName)} ${escapeHtml(fd.lastName)}`.trim();
+
+        const contactLines: string[] = [];
+        if (isJunior) {
+          const parentName = `${escapeHtml(fd.primaryContactFirstName)} ${escapeHtml(fd.primaryContactLastName)}`.trim();
+          if (parentName) {
+            contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Parent/Guardian: ${parentName}</p>`);
+          }
+          if (fd.primaryContactEmail) {
+            contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(fd.primaryContactEmail)}</p>`);
+          }
+          if (fd.primaryContactPhone) {
+            contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(formatEmailPhone(fd.primaryContactPhone))}</p>`);
+          }
+          if (fd.childAge !== undefined && fd.childAge !== null && String(fd.childAge).trim() !== "") {
+            contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Child's Age: ${escapeHtml(fd.childAge)}</p>`);
+          }
+        } else {
+          if (fd.email) {
+            contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(fd.email)}</p>`);
+          }
+          if (fd.phoneNumber) {
+            contactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(formatEmailPhone(fd.phoneNumber))}</p>`);
+          }
+        }
+
+        return `
+          <div style="padding: ${index === 0 ? "0 0 16px 0" : "16px 0"};${index > 0 ? " border-top: 1px solid #e5e7eb;" : ""}">
+            <h3 style="margin: 0 0 10px 0; color: #166534; font-size: 18px; font-weight: 700;">
+              ${escapeHtml(group.programName)}
+            </h3>
+            <p style="margin: 4px 0; color: #374151; font-size: 14px; font-weight: 500;">
+              Golfer: ${participantName}
+            </p>
+            ${sessionHtml}
+            <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">
+              Location: <strong>${location.name}</strong>
+            </p>
+            ${contactLines.join("\n           ")}
+          </div>
+        `;
+      }
+
+      // Multiple registrations coalesced for the same session/schedule
+      const contactSignatures = new Set(
+        group.items.map(getItemContactSignature),
+      );
+      const hasSharedContact = contactSignatures.size === 1;
+
+      const seenParticipantNames = new Set<string>();
+      const uniqueParticipants = group.items.filter((item) => {
+        const fd = item.formData ?? {};
+        const rawName = (
+          isJunior
+            ? `${fd.childFirstName ?? ""} ${fd.childLastName ?? ""}`
+            : `${fd.firstName ?? ""} ${fd.lastName ?? ""}`
+        )
+          .replace(/\s+/g, " ")
+          .trim();
+        const nameKey = rawName.toLowerCase();
+        if (!nameKey) return true;
+        if (seenParticipantNames.has(nameKey)) return false;
+        seenParticipantNames.add(nameKey);
+        return true;
+      });
+
+      const participantListItems = uniqueParticipants
+        .map((item) => {
+          const fd = item.formData ?? {};
+          const name = isJunior
+            ? `${escapeHtml(fd.childFirstName)} ${escapeHtml(fd.childLastName)}`.trim()
+            : `${escapeHtml(fd.firstName)} ${escapeHtml(fd.lastName)}`.trim();
+          const ageSuffix =
+            isJunior &&
+            fd.childAge !== undefined &&
+            fd.childAge !== null &&
+            String(fd.childAge).trim() !== ""
+              ? ` <span style="color: #6b7280; font-weight: 400;">(Age ${escapeHtml(fd.childAge)})</span>`
+              : "";
+
+          if (hasSharedContact) {
+            return `<li style="margin: 3px 0; color: #111827; font-size: 14px; font-weight: 500; line-height: 1.5;">${name || "Golfer"}${ageSuffix}</li>`;
+          }
+
+          const detailParts: string[] = [];
+          if (isJunior) {
+            const parentName = `${escapeHtml(fd.primaryContactFirstName)} ${escapeHtml(fd.primaryContactLastName)}`.trim();
+            if (parentName) detailParts.push(`Parent: ${parentName}`);
+            if (fd.primaryContactEmail) detailParts.push(escapeHtml(fd.primaryContactEmail));
+            if (fd.primaryContactPhone) detailParts.push(escapeHtml(formatEmailPhone(fd.primaryContactPhone)));
+          } else {
+            if (fd.email) detailParts.push(escapeHtml(fd.email));
+            if (fd.phoneNumber) detailParts.push(escapeHtml(formatEmailPhone(fd.phoneNumber)));
+          }
+          const detailSuffix =
+            detailParts.length > 0
+              ? `<br /><span style="color: #6b7280; font-size: 13px; font-weight: 400;">${detailParts.join(" · ")}</span>`
+              : "";
+          return `<li style="margin: 4px 0; color: #111827; font-size: 14px; font-weight: 500; line-height: 1.5;">${name || "Golfer"}${ageSuffix}${detailSuffix}</li>`;
+        })
+        .join("");
+
+      const sharedContactLines: string[] = [];
+      if (hasSharedContact) {
+        const fd = group.items[0].formData ?? {};
+        if (isJunior) {
+          const parentName = `${escapeHtml(fd.primaryContactFirstName)} ${escapeHtml(fd.primaryContactLastName)}`.trim();
+          if (parentName) {
+            sharedContactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Parent/Guardian: ${parentName}</p>`);
+          }
+          if (fd.primaryContactEmail) {
+            sharedContactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(fd.primaryContactEmail)}</p>`);
+          }
+          if (fd.primaryContactPhone) {
+            sharedContactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(formatEmailPhone(fd.primaryContactPhone))}</p>`);
+          }
+        } else {
+          if (fd.email) {
+            sharedContactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Email: ${escapeHtml(fd.email)}</p>`);
+          }
+          if (fd.phoneNumber) {
+            sharedContactLines.push(`<p style="margin: 4px 0; color: #4b5563; font-size: 14px;">Phone: ${escapeHtml(formatEmailPhone(fd.phoneNumber))}</p>`);
+          }
+        }
+      }
 
       return `
         <div style="padding: ${index === 0 ? "0 0 16px 0" : "16px 0"};${index > 0 ? " border-top: 1px solid #e5e7eb;" : ""}">
           <h3 style="margin: 0 0 10px 0; color: #166534; font-size: 18px; font-weight: 700;">
-            ${escapeHtml(item.programName)}
+            ${escapeHtml(group.programName)}
           </h3>
+          <div style="margin: 4px 0 8px 0;">
+            <p style="margin: 0 0 2px 0; color: #374151; font-size: 14px; font-weight: 500;">Golfer${uniqueParticipants.length > 1 ? "s" : ""}:</p>
+            <ul style="margin: 4px 0 0 0; padding-left: 18px; list-style-type: disc;">${participantListItems}</ul>
+          </div>
           <p style="margin: 4px 0; color: #374151; font-size: 14px; font-weight: 500;">
-            Participant: ${participantName}
+            Quantity: ${quantity}
           </p>
           ${sessionHtml}
           <p style="margin: 4px 0; color: #4b5563; font-size: 14px;">
             Location: <strong>${location.name}</strong>
           </p>
-          ${contactInfo}
+          ${sharedContactLines.join("\n           ")}
         </div>
       `;
     })
     .join("");
 
-  const receiptItemsHtml = items
+  const receiptItemsHtml = groupedItems
     .map(
-      (item) => `
+      (group) => `
       <tr>
         <td style="padding: 8px 0; color: #374151; font-size: 14px; border-bottom: 1px solid #f3f4f6;">
-          ${escapeHtml(item.programName)}
+          ${escapeHtml(group.programName)}${group.items.length > 1 ? ` <span style="color: #6b7280; font-weight: 500;">&times;${group.items.length}</span>` : ""}
         </td>
         <td style="padding: 8px 0; color: #111827; font-size: 14px; font-weight: 500; text-align: right; border-bottom: 1px solid #f3f4f6;">
-          $${escapeHtml(item.price)}
+          $${escapeHtml(group.totalPrice)}
         </td>
       </tr>
     `,
@@ -438,7 +632,7 @@ function generateConfirmationEmailHtml(
               <tr>
                 <td style="background-color: #f9fafb; padding: 20px 40px; border-top: 1px solid #e5e7eb;">
                   <p style="margin: 0; color: #9ca3af; font-size: 12px; text-align: center;">
-                    &copy; ${new Date().getFullYear()} Toski Golf Academy. All rights reserved.
+                    &copy; ${new Intl.DateTimeFormat("en-US", { year: "numeric", timeZone: "America/New_York" }).format(new Date())} Toski Golf Academy. All rights reserved.
                   </p>
                 </td>
               </tr>
@@ -465,59 +659,156 @@ function generateConfirmationEmailText(params: EmailParams): string {
       : firstItem?.formData?.primaryContactFirstName;
   const greetingName = params.greetingName || primaryFirstName || "there";
 
-  const itemsText = items
-    .map((item, index) => {
-      const fd = item.formData ?? {};
-      const participantName =
-        item.registrationType === "adult"
-          ? `${fd.firstName ?? ""} ${fd.lastName ?? ""}`.trim()
-          : `${fd.childFirstName ?? ""} ${fd.childLastName ?? ""}`.trim();
+  const groupedItems = coalesceRegistrationItems(items);
 
-      const contactLines =
-        item.registrationType === "adult"
+  const itemsText = groupedItems
+    .map((group, index) => {
+      const isJunior = group.registrationType === "junior";
+      const quantity = group.items.length;
+
+      const sessionLines: string[] = [];
+      if (group.sessionDates && group.sessionDates.length > 0) {
+        sessionLines.push(
+          `   Scheduled Session${group.sessionDates.length > 1 ? "s" : ""}:`,
+        );
+        for (const sd of group.sessionDates) {
+          sessionLines.push(`     - ${formatSessionDateCartStyle(sd)}`);
+        }
+      } else if (group.sessionInfo) {
+        sessionLines.push(`   Session: ${group.sessionInfo}`);
+      }
+
+      const location = getLocationByDate(group.startDate);
+
+      if (quantity === 1) {
+        const item = group.items[0];
+        const fd = item.formData ?? {};
+        const participantName = isJunior
+          ? `${fd.childFirstName ?? ""} ${fd.childLastName ?? ""}`.trim()
+          : `${fd.firstName ?? ""} ${fd.lastName ?? ""}`.trim();
+
+        const contactLines = isJunior
           ? [
-              fd.email ? `   Email: ${fd.email}` : null,
-              fd.phoneNumber ? `   Phone: ${fd.phoneNumber}` : null,
-            ]
-          : [
               fd.primaryContactFirstName || fd.primaryContactLastName
                 ? `   Parent/Guardian: ${`${fd.primaryContactFirstName ?? ""} ${fd.primaryContactLastName ?? ""}`.trim()}`
                 : null,
               fd.primaryContactEmail ? `   Email: ${fd.primaryContactEmail}` : null,
-              fd.primaryContactPhone ? `   Phone: ${fd.primaryContactPhone}` : null,
+              fd.primaryContactPhone ? `   Phone: ${formatEmailPhone(fd.primaryContactPhone)}` : null,
               fd.childAge != null ? `   Child's Age: ${fd.childAge}` : null,
+            ]
+          : [
+              fd.email ? `   Email: ${fd.email}` : null,
+              fd.phoneNumber ? `   Phone: ${formatEmailPhone(fd.phoneNumber)}` : null,
             ];
 
-      const sessionLines: string[] = [];
-      if (item.sessionDates && item.sessionDates.length > 0) {
-        sessionLines.push(
-          `   Scheduled Session${item.sessionDates.length > 1 ? "s" : ""}:`,
-        );
-        for (const sd of item.sessionDates) {
-          sessionLines.push(`     - ${formatSessionDateCartStyle(sd)}`);
-        }
-      } else if (item.sessionInfo) {
-        sessionLines.push(`   Session: ${item.sessionInfo}`);
+        return [
+          `${index + 1}. ${group.programName}`,
+          participantName ? `   Golfer: ${participantName}` : null,
+          ...sessionLines,
+          `   Location: ${location.name}`,
+          ...contactLines,
+        ]
+          .filter((line): line is string => Boolean(line))
+          .join("\n");
       }
 
-      const location = getLocationByDate(item.startDate);
+      const contactSignatures = new Set(
+        group.items.map(getItemContactSignature),
+      );
+      const hasSharedContact = contactSignatures.size === 1;
+
+      const seenParticipantNames = new Set<string>();
+      const uniqueParticipants = group.items.filter((item) => {
+        const fd = item.formData ?? {};
+        const rawName = (
+          isJunior
+            ? `${fd.childFirstName ?? ""} ${fd.childLastName ?? ""}`
+            : `${fd.firstName ?? ""} ${fd.lastName ?? ""}`
+        )
+          .replace(/\s+/g, " ")
+          .trim();
+        const nameKey = rawName.toLowerCase();
+        if (!nameKey) return true;
+        if (seenParticipantNames.has(nameKey)) return false;
+        seenParticipantNames.add(nameKey);
+        return true;
+      });
+
+      const participantLines: string[] = [
+        `   Golfer${uniqueParticipants.length > 1 ? "s" : ""}:`,
+      ];
+      for (const item of uniqueParticipants) {
+        const fd = item.formData ?? {};
+        const name = isJunior
+          ? `${fd.childFirstName ?? ""} ${fd.childLastName ?? ""}`.trim()
+          : `${fd.firstName ?? ""} ${fd.lastName ?? ""}`.trim();
+        const ageSuffix =
+          isJunior &&
+          fd.childAge !== undefined &&
+          fd.childAge !== null &&
+          String(fd.childAge).trim() !== ""
+            ? ` (Age ${fd.childAge})`
+            : "";
+
+        if (hasSharedContact) {
+          participantLines.push(`     - ${name || "Golfer"}${ageSuffix}`);
+        } else {
+          const detailParts: string[] = [];
+          if (isJunior) {
+            const parentName = `${fd.primaryContactFirstName ?? ""} ${fd.primaryContactLastName ?? ""}`.trim();
+            if (parentName) detailParts.push(`Parent: ${parentName}`);
+            if (fd.primaryContactEmail) detailParts.push(fd.primaryContactEmail);
+            if (fd.primaryContactPhone) detailParts.push(formatEmailPhone(fd.primaryContactPhone));
+          } else {
+            if (fd.email) detailParts.push(fd.email);
+            if (fd.phoneNumber) detailParts.push(formatEmailPhone(fd.phoneNumber));
+          }
+          const detailSuffix =
+            detailParts.length > 0 ? ` — ${detailParts.join(" · ")}` : "";
+          participantLines.push(
+            `     - ${name || "Golfer"}${ageSuffix}${detailSuffix}`,
+          );
+        }
+      }
+
+      const sharedContactLines: Array<string | null> = [];
+      if (hasSharedContact) {
+        const fd = group.items[0].formData ?? {};
+        if (isJunior) {
+          if (fd.primaryContactFirstName || fd.primaryContactLastName) {
+            sharedContactLines.push(
+              `   Parent/Guardian: ${`${fd.primaryContactFirstName ?? ""} ${fd.primaryContactLastName ?? ""}`.trim()}`,
+            );
+          }
+          if (fd.primaryContactEmail) {
+            sharedContactLines.push(`   Email: ${fd.primaryContactEmail}`);
+          }
+          if (fd.primaryContactPhone) {
+            sharedContactLines.push(`   Phone: ${formatEmailPhone(fd.primaryContactPhone)}`);
+          }
+        } else {
+          if (fd.email) sharedContactLines.push(`   Email: ${fd.email}`);
+          if (fd.phoneNumber) sharedContactLines.push(`   Phone: ${formatEmailPhone(fd.phoneNumber)}`);
+        }
+      }
 
       return [
-        `${index + 1}. ${item.programName}`,
-        participantName ? `   Participant: ${participantName}` : null,
+        `${index + 1}. ${group.programName}`,
+        ...participantLines,
+        `   Quantity: ${quantity}`,
         ...sessionLines,
         `   Location: ${location.name}`,
-        ...contactLines,
+        ...sharedContactLines,
       ]
         .filter((line): line is string => Boolean(line))
         .join("\n");
     })
     .join("\n\n");
 
-  const receiptText = items
+  const receiptText = groupedItems
     .map(
-      (item) =>
-        `  ${item.programName} — $${item.price}`,
+      (group) =>
+        `  ${group.programName}${group.items.length > 1 ? ` x${group.items.length}` : ""} — $${group.totalPrice}`,
     )
     .join("\n");
 
@@ -553,7 +844,7 @@ ORDER SUMMARY
 ${receiptText}
 ${formatReceiptSummaryText(params.orderSummary)}  Total: $${params.orderSummary?.totalAmount ?? totalAmount}
 
-© ${new Date().getFullYear()} Toski Golf Academy. All rights reserved.
+© ${new Intl.DateTimeFormat("en-US", { year: "numeric", timeZone: "America/New_York" }).format(new Date())} Toski Golf Academy. All rights reserved.
 `.trim();
 }
 
@@ -767,7 +1058,7 @@ export async function sendContactFormNotification(params: {
       "",
       `From: ${params.firstName} ${params.lastName}`,
       `Email: ${params.email}`,
-      `Phone: ${params.phoneNumber}`,
+      `Phone: ${formatEmailPhone(params.phoneNumber)}`,
       `Subject: ${params.subject}`,
       "",
       params.message,

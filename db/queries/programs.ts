@@ -12,6 +12,7 @@ import {
 } from "@/db/schema";
 import { eq, or, ilike, and, gt, count, not, sql, inArray, asc } from "drizzle-orm";
 import type { ProgramCatalogRecord } from "@/lib/program-catalog-data";
+import { parsePricingOptions } from "@/lib/pricing-options";
 import { hasSessionStarted, normalizeDateString } from "@/lib/session-schedule";
 import { isSessionOnOrAfterCutoff } from "@/lib/calendar-cutoff";
 import { getCalendarResetCutoffDateKey } from "@/db/queries/site-settings";
@@ -231,17 +232,6 @@ export async function getProgramSessionsWithEnrollment(
   );
 
   return sessionsWithEnrollment;
-}
-
-function parsePricingOptions(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (typeof value !== "string") return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
 }
 
 function enrollmentCountFrom(value: unknown): number {
@@ -734,4 +724,45 @@ export async function createSeriesSlotEnrollment(
     .values(data)
     .returning();
   return created;
+}
+
+/**
+ * Aggregate paid enrollment counts for adult sessions, junior sessions,
+ * and confirmed series slots for the public calendar view.
+ */
+export async function getCalendarEnrollmentCounts() {
+  const [adultCounts, juniorCounts, seriesSlotCounts] = await Promise.all([
+    db
+      .select({
+        sessionId: adultRegistration.programSessionId,
+        enrolled: count(),
+      })
+      .from(adultRegistration)
+      .where(eq(adultRegistration.paymentStatus, "paid"))
+      .groupBy(adultRegistration.programSessionId),
+    db
+      .select({
+        sessionId: juniorProgramRegistration.programSessionId,
+        enrolled: count(),
+      })
+      .from(juniorProgramRegistration)
+      .where(eq(juniorProgramRegistration.paymentStatus, "paid"))
+      .groupBy(juniorProgramRegistration.programSessionId),
+    db
+      .select({
+        sessionId: seriesSlotEnrollment.programSessionId,
+        slotDate: sql<string>`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
+        slotStartTime: seriesSlotEnrollment.slotStartTime,
+        enrolled: count(),
+      })
+      .from(seriesSlotEnrollment)
+      .where(eq(seriesSlotEnrollment.status, "confirmed"))
+      .groupBy(
+        seriesSlotEnrollment.programSessionId,
+        sql`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
+        seriesSlotEnrollment.slotStartTime,
+      ),
+  ]);
+
+  return { adultCounts, juniorCounts, seriesSlotCounts };
 }

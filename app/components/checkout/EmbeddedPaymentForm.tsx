@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { StripePaymentElementChangeEvent } from "@stripe/stripe-js";
 import Link from "next/link";
 import {
@@ -56,7 +56,7 @@ export function EmbeddedPaymentForm({
 }: EmbeddedPaymentFormProps) {
   const stripe = useStripe();
   const elements = useElements();
-  const { refreshCart } = useCart();
+  const { refreshCart, itemCount } = useCart();
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [itemErrors, setItemErrors] = useState<string[]>([]);
@@ -66,10 +66,29 @@ export function EmbeddedPaymentForm({
   const [isStaleIntent, setIsStaleIntent] = useState(false);
   const [showErrorModal, setShowErrorModal] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const submittingRef = useRef(false);
   const [isPaymentComplete, setIsPaymentComplete] = useState(false);
   const [paymentFieldError, setPaymentFieldError] = useState<string | null>(
     null,
   );
+
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        try {
+          sessionStorage.removeItem("pending_order_badge_count");
+        } catch {
+          // Ignore storage errors
+        }
+        submittingRef.current = false;
+        setIsProcessing(false);
+        onProcessingChange?.(false);
+        onStep2LockChange?.(false);
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, [onProcessingChange, onStep2LockChange]);
 
   const handlePaymentChange = (event: StripePaymentElementChangeEvent) => {
     setIsPaymentComplete(event.complete);
@@ -82,9 +101,18 @@ export function EmbeddedPaymentForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!stripe || !elements) {
+    if (
+      !stripe ||
+      !elements ||
+      submittingRef.current ||
+      isProcessing ||
+      isStaleIntent ||
+      !isPaymentComplete
+    ) {
       return;
     }
+
+    submittingRef.current = true;
 
     // Lock Step 2 immediately so a focus-triggered refreshCart() (e.g. clicking out of
     // Stripe's cross-origin iframe or closing a 3DS popup) or header/stepper click
@@ -103,6 +131,7 @@ export function EmbeddedPaymentForm({
       if (submitError) {
         setErrorMessage(submitError.message || "An unexpected error occurred.");
         setShowErrorModal(true);
+        submittingRef.current = false;
         setIsProcessing(false);
         onProcessingChange?.(false);
         onStep2LockChange?.(false);
@@ -114,6 +143,7 @@ export function EmbeddedPaymentForm({
         "Unable to validate your payment details right now. Please try again.",
       );
       setShowErrorModal(true);
+      submittingRef.current = false;
       setIsProcessing(false);
       onProcessingChange?.(false);
       onStep2LockChange?.(false);
@@ -135,7 +165,7 @@ export function EmbeddedPaymentForm({
         setIsStaleIntent(true);
         // Sync live discounts & cart from DB so only the invalidated/changed code(s)
         // are updated or removed while still-valid promos and gift cards stay applied.
-        await refreshCart();
+        await refreshCart({ force: true });
         setErrorMessage(
           detailedErrors.length === 1
             ? detailedErrors[0]
@@ -153,6 +183,7 @@ export function EmbeddedPaymentForm({
         "Could not verify current availability. Please try again or review your cart.",
       );
       setShowErrorModal(true);
+      submittingRef.current = false;
       setIsProcessing(false);
       onProcessingChange?.(false);
       onStep2LockChange?.(false);
@@ -161,6 +192,13 @@ export function EmbeddedPaymentForm({
 
     // 3. Confirm Payment
     try {
+      try {
+        if (itemCount > 0) {
+          sessionStorage.setItem("pending_order_badge_count", String(itemCount));
+        }
+      } catch {
+        // Ignore storage errors
+      }
       const { error } = await stripe.confirmPayment({
         elements,
         clientSecret,
@@ -170,18 +208,30 @@ export function EmbeddedPaymentForm({
       });
 
       if (error) {
+        try {
+          sessionStorage.removeItem("pending_order_badge_count");
+        } catch {
+          // Ignore storage errors
+        }
         setErrorMessage(error.message || "Payment failed.");
         setShowErrorModal(true);
+        submittingRef.current = false;
         setIsProcessing(false);
         onProcessingChange?.(false);
         onStep2LockChange?.(false);
       }
     } catch (err) {
+      try {
+        sessionStorage.removeItem("pending_order_badge_count");
+      } catch {
+        // Ignore storage errors
+      }
       console.error("Stripe confirmPayment error:", err);
       setErrorMessage(
         "Unable to complete payment right now. Please check your connection and try again.",
       );
       setShowErrorModal(true);
+      submittingRef.current = false;
       setIsProcessing(false);
       onProcessingChange?.(false);
       onStep2LockChange?.(false);
@@ -333,6 +383,12 @@ export function EmbeddedPaymentForm({
           </div>
         </div>
 
+        {submitDisabled && !isProcessing && (
+          <p className="text-xs text-gray-500 text-center sm:hidden mt-2">
+            {completeOrderDisabledHint()}
+          </p>
+        )}
+
         <p className="text-xs text-center text-gray-500 mt-4">
           Your payment information is encrypted and secure.
         </p>
@@ -344,7 +400,7 @@ export function EmbeddedPaymentForm({
           if (!open) setShowErrorModal(false);
         }}
       >
-        <DialogContent className="max-w-md gap-0 overflow-hidden border-gray-200 bg-white/95 p-0 shadow-2xl backdrop-blur-xl sm:rounded-xl [&>button]:text-gray-500 [&>button]:hover:text-gray-800">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-md max-h-[90svh] overflow-y-auto gap-0 border-gray-200 bg-white/95 p-0 shadow-2xl backdrop-blur-xl rounded-xl [&>button]:text-gray-500 [&>button]:hover:text-gray-800">
           <div className="border-b border-gray-100 bg-gradient-to-b from-white to-gray-50/40 p-6 pr-14">
             <div className="flex items-start gap-4">
               <div className="shrink-0 rounded-xl border border-red-100 bg-red-50/90 p-3 text-red-700 shadow-sm">

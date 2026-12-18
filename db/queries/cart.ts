@@ -234,7 +234,7 @@ export async function getCartWithItems(sessionId: string) {
       (item as Record<string, unknown>).availability = {
         isAvailable: false,
         maxQuantity: 0,
-        error: `${programName} is no longer available.`,
+        error: "This program is no longer available.",
       };
       continue;
     }
@@ -254,7 +254,7 @@ export async function getCartWithItems(sessionId: string) {
         (item as Record<string, unknown>).availability = {
           isAvailable: false,
           maxQuantity: 0,
-          error: `${programName} is no longer available.`,
+          error: "This session is no longer available.",
         };
         continue;
       }
@@ -278,7 +278,7 @@ export async function getCartWithItems(sessionId: string) {
               s.endTime === slot.endTime,
           );
           if (!existsInSchedule) {
-            slotError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer scheduled.`;
+            slotError = `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer scheduled.`;
             minAllowedForThisItem = 0;
             break;
           }
@@ -288,7 +288,7 @@ export async function getCartWithItems(sessionId: string) {
             "America/New_York",
           );
           if (Number.isNaN(slotStart.getTime()) || slotStart <= now) {
-            slotError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already started.`;
+            slotError = `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already started.`;
             minAllowedForThisItem = 0;
             break;
           }
@@ -302,9 +302,10 @@ export async function getCartWithItems(sessionId: string) {
           const totalInCartForSlot =
             cartQtyBySeriesSlot.get(slotKey) ?? item.quantity;
           const otherInCart = Math.max(0, totalInCartForSlot - item.quantity);
+          const remainingForSlot = Math.max(0, capacity - enrolledCount);
           const maxForThisItem = Math.max(
             0,
-            capacity - enrolledCount - otherInCart,
+            remainingForSlot - otherInCart,
           );
 
           if (maxForThisItem < minAllowedForThisItem) {
@@ -312,10 +313,10 @@ export async function getCartWithItems(sessionId: string) {
           }
 
           if (enrolledCount >= capacity) {
-            slotError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is full (${capacity}/${capacity} spots taken).`;
+            slotError = `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is sold out.`;
             break;
           } else if (item.quantity > maxForThisItem) {
-            slotError = `Only ${maxForThisItem} ${maxForThisItem === 1 ? "spot is" : "spots are"} available on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}.`;
+            slotError = `Only ${remainingForSlot} ${remainingForSlot === 1 ? "spot is" : "spots are"} available on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}.`;
             break;
           }
         }
@@ -331,8 +332,8 @@ export async function getCartWithItems(sessionId: string) {
             error:
               slotError ||
               (maxQuantity === 0
-                ? "Sold Out"
-                : `Only ${maxQuantity} available`),
+                ? "This session is sold out."
+                : `Only ${maxQuantity} ${maxQuantity === 1 ? "spot is" : "spots are"} available.`),
           };
         } else {
           (item as Record<string, unknown>).availability = {
@@ -388,12 +389,12 @@ export async function getCartWithItems(sessionId: string) {
             Number.isNaN(endDate.getTime()) ||
             endDate <= startDate
           ) {
-            privateError = `${programName} has an invalid time slot.`;
+            privateError = "This time slot is invalid.";
             break;
           }
 
           if (startDate <= now) {
-            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already passed.`;
+            privateError = `The time slot on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already passed.`;
             break;
           }
 
@@ -404,7 +405,7 @@ export async function getCartWithItems(sessionId: string) {
             slot.endTime,
           );
           if (!withinAvailability) {
-            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer within instructor availability.`;
+            privateError = `The time slot on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer available.`;
             break;
           }
 
@@ -416,7 +417,7 @@ export async function getCartWithItems(sessionId: string) {
               (iv) => iv.startDate < endDate && iv.endDate > startDate,
             );
           if (intraOverlap) {
-            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} overlaps with another private instruction slot in your cart.`;
+            privateError = `The time slot on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} overlaps with another private instruction slot in your cart.`;
             break;
           }
 
@@ -426,7 +427,7 @@ export async function getCartWithItems(sessionId: string) {
           );
 
           if (!availability.available) {
-            privateError = `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer available.`;
+            privateError = `The time slot on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer available.`;
             break;
           }
 
@@ -447,12 +448,15 @@ export async function getCartWithItems(sessionId: string) {
           };
         } else if (
           nonOnCourseMax !== undefined &&
-          item.quantity > nonOnCourseMax
+          item.quantity !== nonOnCourseMax
         ) {
           (item as Record<string, unknown>).availability = {
             isAvailable: false,
             maxQuantity: nonOnCourseMax,
-            error: `This private lesson package is limited to ${nonOnCourseMax} ${nonOnCourseMax === 1 ? "golfer" : "golfers"}.`,
+            error:
+              item.quantity > nonOnCourseMax
+                ? `This private lesson package is limited to ${nonOnCourseMax} ${nonOnCourseMax === 1 ? "golfer" : "golfers"}.`
+                : `This private lesson package requires ${nonOnCourseMax} ${nonOnCourseMax === 1 ? "golfer" : "golfers"}. Please remove and re-add it.`,
           };
         } else {
           (item as Record<string, unknown>).availability = {
@@ -474,29 +478,42 @@ export async function getCartWithItems(sessionId: string) {
         (item as Record<string, unknown>).availability = {
           isAvailable: false,
           maxQuantity: 0,
-          error: `${programName} (${item.session.name}) is no longer available.`,
+          error: "This session is no longer available.",
         };
         continue;
+      }
+
+      if (item.metadata) {
+        const sessionMeta = parseCartMetadata(item.metadata);
+        if (
+          Boolean(sessionMeta.packageId) ||
+          (Array.isArray(sessionMeta.slots) && sessionMeta.slots.length > 0)
+        ) {
+          (item as Record<string, unknown>).availability = {
+            isAvailable: false,
+            maxQuantity: 0,
+            error: "This program's format has changed. Please remove it and re-add it.",
+          };
+          continue;
+        }
       }
 
       if (hasSessionStarted(item.session.schedule, item.session.startDate, now)) {
         (item as Record<string, unknown>).availability = {
           isAvailable: false,
           maxQuantity: 0,
-          error: `${programName} (${item.session.name}) has already started.`,
+          error: "This session has already started.",
         };
         continue;
       }
 
       const enrolled = item.session.enrolledCount ?? 0;
+      const remaining = Math.max(0, item.session.capacity - enrolled);
       const totalInCart =
         cartQtyBySessionId.get(item.programSessionId!) ?? item.quantity;
       const otherInCart = Math.max(0, totalInCart - item.quantity);
-      const maxQuantity = Math.max(
-        0,
-        item.session.capacity - enrolled - otherInCart,
-      );
-      const isSoldOut = item.session.capacity - enrolled <= 0;
+      const maxQuantity = Math.max(0, remaining - otherInCart);
+      const isSoldOut = remaining <= 0;
       const hasInsufficientQuantity = item.quantity > maxQuantity;
 
       if (isSoldOut || hasInsufficientQuantity) {
@@ -504,8 +521,8 @@ export async function getCartWithItems(sessionId: string) {
           isAvailable: false,
           maxQuantity,
           error: isSoldOut
-            ? `${programName} (${item.session.name}) is sold out.`
-            : `Only ${maxQuantity} ${maxQuantity === 1 ? "spot" : "spots"} available.`,
+            ? "This session is sold out."
+            : `Only ${remaining} ${remaining === 1 ? "spot is" : "spots are"} available.`,
         };
       } else {
         (item as Record<string, unknown>).availability = {
@@ -517,7 +534,7 @@ export async function getCartWithItems(sessionId: string) {
       (item as Record<string, unknown>).availability = {
         isAvailable: false,
         maxQuantity: 0,
-        error: `${programName} session is no longer available. Please remove it from your cart.`,
+        error: "This session is no longer available.",
       };
     }
   }
@@ -782,17 +799,29 @@ export async function deleteCart(cartId: string) {
  * Calculate cart total
  */
 export async function getCartTotal(cartId: string) {
-  const items = await db
+  const rows = await db
     .select({
       quantity: cartItem.quantity,
       priceAtAdd: cartItem.priceAtAdd,
       metadata: cartItem.metadata,
+      schedulingType: program.schedulingType,
     })
     .from(cartItem)
+    .leftJoin(program, eq(cartItem.programId, program.id))
     .where(eq(cartItem.cartId, cartId));
 
-  const rawTotal = items.reduce((total, item) => {
-    return total + cartItemLineTotal(item);
+  const rawTotal = rows.reduce((total, row) => {
+    return (
+      total +
+      cartItemLineTotal({
+        quantity: row.quantity,
+        priceAtAdd: row.priceAtAdd,
+        metadata: row.metadata,
+        program: row.schedulingType
+          ? { schedulingType: row.schedulingType }
+          : null,
+      })
+    );
   }, 0);
   return Math.round(rawTotal * 100) / 100;
 }

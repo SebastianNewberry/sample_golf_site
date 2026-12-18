@@ -206,7 +206,7 @@ export async function validateCartAvailability(
       addError(
         item.id,
         programName,
-        `${programName} is no longer available. Please remove it from your cart.`,
+        "This program is no longer available.",
       );
       continue;
     }
@@ -236,7 +236,7 @@ export async function validateCartAvailability(
         addError(
           item.id,
           programName,
-          `${programName} is no longer active. Please remove it from your cart.`,
+          "This session is no longer available.",
         );
         continue;
       }
@@ -272,12 +272,16 @@ export async function validateCartAvailability(
             );
             continue;
           }
-          const expectedCount = Number(seriesOption.sessionCount) || 0;
-          if (expectedCount > 0 && slots.length !== expectedCount) {
+          const rawExpectedCount = Number(seriesOption.sessionCount);
+          const expectedCount =
+            Number.isFinite(rawExpectedCount) && rawExpectedCount > 0
+              ? rawExpectedCount
+              : 1;
+          if (slots.length !== expectedCount) {
             addError(
               item.id,
               programName,
-              `${programName} package changed: it now includes ${expectedCount} classes, but you picked ${slots.length}. Please remove it and re-select your dates.`,
+              `${programName} package changed: it now includes ${expectedCount} ${expectedCount === 1 ? "class" : "classes"}, but you picked ${slots.length}. Please remove it and re-select your dates.`,
             );
             continue;
           }
@@ -312,7 +316,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer on the schedule. Please remove it from your cart.`,
+              `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer scheduled.`,
             );
             break;
           }
@@ -325,7 +329,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already started. Please remove it from your cart.`,
+              `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} has already started.`,
             );
             break;
           }
@@ -342,7 +346,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is now full (${capacity}/${capacity} spots taken). Please remove it from your cart or choose another time.`,
+              `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is sold out.`,
             );
             break;
           } else if (enrolledCount + requestedCount > capacity) {
@@ -350,7 +354,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `Only ${spotsLeft} ${spotsLeft === 1 ? "spot is" : "spots are"} left for ${programName} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}, but your cart requests ${requestedCount}.`,
+              `Only ${spotsLeft} ${spotsLeft === 1 ? "spot is" : "spots are"} available on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}.`,
             );
             break;
           }
@@ -379,18 +383,29 @@ export async function validateCartAvailability(
       try {
         const meta = parseCartMetadata(item.metadata);
         const options = parsePricingOptions(programData.pricingOptions);
-        const matchedOption =
-          typeof meta.packageId === "string"
-            ? options.find((o) => o.id === meta.packageId)
-            : undefined;
+        const hasPackageId =
+          typeof meta.packageId === "string" && meta.packageId.length > 0;
+        const matchedOption = hasPackageId
+          ? options.find((o) => o.id === meta.packageId)
+          : undefined;
+        if (hasPackageId && !matchedOption) {
+          addError(
+            item.id,
+            programName,
+            `The selected pricing package for ${programName} is no longer available. Please remove it from your cart.`,
+          );
+          continue;
+        }
         const isOnCourse = Boolean(meta.isOnCourse || matchedOption?.isOnCourse);
         if (!isOnCourse && matchedOption) {
-          const maxPlayers = Number(matchedOption.playersCount) || 1;
-          if (qty > maxPlayers) {
+          const expectedPlayers = Number(matchedOption.playersCount) || 1;
+          if (qty !== expectedPlayers) {
             addError(
               item.id,
               programName,
-              `${programName} is limited to ${maxPlayers} ${maxPlayers === 1 ? "golfer" : "golfers"} per booking.`,
+              qty > expectedPlayers
+                ? `This private lesson package is limited to ${expectedPlayers} ${expectedPlayers === 1 ? "golfer" : "golfers"}.`
+                : `This private lesson package requires ${expectedPlayers} ${expectedPlayers === 1 ? "golfer" : "golfers"}. Please remove and re-add it.`,
             );
             continue;
           }
@@ -463,7 +478,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} has an invalid time slot (${timeStr}). Please remove it from your cart.`,
+              "This time slot is invalid.",
             );
             break;
           }
@@ -472,7 +487,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} on ${timeStr} has already passed. Please remove it from your cart and select a future time.`,
+              `The time slot on ${timeStr} has already passed.`,
             );
             break;
           }
@@ -487,7 +502,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} on ${timeStr} is no longer within instructor availability. Please remove it from your cart and select another time.`,
+              `The time slot on ${timeStr} is no longer available.`,
             );
             break;
           }
@@ -500,7 +515,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} on ${timeStr} overlaps with another private instruction slot in your cart. Please remove one of the conflicting times.`,
+              `The time slot on ${timeStr} overlaps with another private instruction slot in your cart.`,
             );
             break;
           }
@@ -516,7 +531,7 @@ export async function validateCartAvailability(
             addError(
               item.id,
               programName,
-              `${programName} on ${timeStr} is no longer available — this time has already been booked. Please remove it from your cart and select another time.`,
+              `The time slot on ${timeStr} is no longer available.`,
             );
             break;
           }
@@ -542,11 +557,26 @@ export async function validateCartAvailability(
     }
 
     // Group session capacity
+    if (item.metadata) {
+      const sessionMeta = parseCartMetadata(item.metadata);
+      if (
+        Boolean(sessionMeta.packageId) ||
+        (Array.isArray(sessionMeta.slots) && sessionMeta.slots.length > 0)
+      ) {
+        addError(
+          item.id,
+          programName,
+          "This program's format has changed. Please remove it and re-add it.",
+        );
+        continue;
+      }
+    }
+
     if (!item.programSessionId) {
       addError(
         item.id,
         programName,
-        `${programName} session is no longer available. Please remove it from your cart.`,
+        "This session is no longer available.",
       );
       continue;
     }
@@ -557,7 +587,7 @@ export async function validateCartAvailability(
         addError(
           item.id,
           programName,
-          `${programName} session is no longer available. Please remove it from your cart.`,
+          "This session is no longer available.",
         );
         continue;
       }
@@ -566,7 +596,7 @@ export async function validateCartAvailability(
         addError(
           item.id,
           programName,
-          `${programName} (${session.name}) has already started. Please remove it from your cart.`,
+          "This session has already started.",
         );
         continue;
       }
@@ -582,13 +612,13 @@ export async function validateCartAvailability(
         addError(
           item.id,
           programName,
-          `${programName} (${session.name}) is now full. Please remove it from your cart or select another session.`,
+          "This session is sold out.",
         );
       } else if (requestedCount > capacityCheck.remaining) {
         addError(
           item.id,
           programName,
-          `Only ${capacityCheck.remaining} ${capacityCheck.remaining === 1 ? "spot is" : "spots are"} available for ${programName} (${session.name}), but your cart requests ${requestedCount}.`,
+          `Only ${capacityCheck.remaining} ${capacityCheck.remaining === 1 ? "spot is" : "spots are"} available.`,
         );
       }
     }
@@ -734,7 +764,20 @@ export async function validateCheckoutSessionBeforeCharge(
     };
   }
 
-  // Re-validate applied promo code before charging the card
+  // Re-validate applied promo code before charging the card (including hard-deleted
+  // promos where FK ON DELETE SET NULL cleared checkout.promoCodeId)
+  const summaryPromoLabel = checkout.formData.orderSummary?.promoLabel;
+  const summaryPromoAmount = parseFloat(
+    checkout.formData.orderSummary?.promoAmount || "0",
+  );
+  if (!checkout.promoCodeId && (summaryPromoLabel || summaryPromoAmount > 0)) {
+    return {
+      valid: false,
+      conflictType: "discount",
+      error:
+        "Your applied promo code is no longer active. Please return to your cart to remove it and try again.",
+    };
+  }
   if (checkout.promoCodeId) {
     const promo = await getPromoCodeById(checkout.promoCodeId);
     const now = new Date();

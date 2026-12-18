@@ -40,19 +40,24 @@ export function formatPhoneNumberInput(
   newValue: string,
   previousValue = "",
 ): string {
-  const sanitized = newValue.replace(/[^\d()\- \s]/g, "").slice(0, 14);
-  const newDigits = sanitized.replace(/\D/g, "").slice(0, 10);
+  const rawDigits = newValue.replace(/\D/g, "");
+  // Strip leading US country code "1" when pasting/autofilling "+1 (248) 563-3561" or "12485633561"
+  const normalizedDigits =
+    rawDigits.length === 11 && rawDigits.startsWith("1")
+      ? rawDigits.slice(1)
+      : rawDigits.slice(0, 10);
   const oldDigits = previousValue.replace(/\D/g, "");
 
-  if (newDigits !== oldDigits) {
-    return formatPhoneNumberFromDigits(newDigits);
+  if (normalizedDigits !== oldDigits) {
+    return formatPhoneNumberFromDigits(normalizedDigits);
   }
 
+  const sanitized = newValue.replace(/[^\d()\- \s]/g, "").slice(0, 14);
   if (PHONE_PARTIAL_PATTERNS.some((pattern) => pattern.test(sanitized))) {
     return sanitized;
   }
 
-  return formatPhoneNumberFromDigits(newDigits);
+  return formatPhoneNumberFromDigits(normalizedDigits);
 }
 
 export function countPhoneDigits(value: string): number {

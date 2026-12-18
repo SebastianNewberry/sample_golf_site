@@ -66,12 +66,12 @@ function isPackagePricingProgram(program: {
   type?: string | null;
   pricingOptions?: unknown;
 }): boolean {
+  if (program.schedulingType === "session") return false;
   return (
     program.schedulingType === "appointment" ||
     program.schedulingType === "series" ||
     program.type === "private" ||
-    program.type === "junior_private" ||
-    parsePricingOptions(program.pricingOptions).length > 0
+    program.type === "junior_private"
   );
 }
 
@@ -101,6 +101,20 @@ export function resolveCartItemPrice(
   item: Pick<CartItemForPricing, "metadata" | "quantity">,
 ): ResolvedCartPrice {
   if (!isPackagePricingProgram(program)) {
+    if (program.schedulingType === "session" && item.metadata) {
+      const meta = parseCartMetadata(item.metadata);
+      const hasStaleSeriesPackage =
+        Boolean(meta.packageId) ||
+        (Array.isArray(meta.slots) && meta.slots.length > 0);
+      if (hasStaleSeriesPackage) {
+        return {
+          priceAtAdd: "",
+          lineTotal: "",
+          error:
+            "This program's format has changed. Please remove it from your cart and re-add it.",
+        };
+      }
+    }
     const priceAtAdd = Number(program.price).toFixed(2);
     return {
       priceAtAdd,
@@ -108,20 +122,17 @@ export function resolveCartItemPrice(
         quantity: item.quantity,
         priceAtAdd,
         metadata: item.metadata,
+        program: { schedulingType: program.schedulingType },
       }).toFixed(2),
     };
   }
 
   const options = parsePricingOptions(program.pricingOptions);
   if (options.length === 0) {
-    const priceAtAdd = Number(program.price).toFixed(2);
     return {
-      priceAtAdd,
-      lineTotal: cartItemLineTotal({
-        quantity: item.quantity,
-        priceAtAdd,
-        metadata: item.metadata,
-      }).toFixed(2),
+      priceAtAdd: "",
+      lineTotal: "",
+      error: "The selected pricing package is no longer available.",
     };
   }
 
@@ -172,7 +183,12 @@ export function resolveCartItemPrice(
   const packagePrice = Number(matchedOption.price);
   const basePlayersCount = Number(matchedOption.playersCount) || 1;
   const updatedMetadata =
-    nextMetadata ?? applyPackageToMetadata(item.metadata, matchedOption);
+    nextMetadata ??
+    applyPackageToMetadata(
+      item.metadata,
+      matchedOption,
+      program.schedulingType === "series",
+    );
 
   if (program.schedulingType === "series") {
     return {

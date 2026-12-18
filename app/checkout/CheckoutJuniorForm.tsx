@@ -404,7 +404,7 @@ export function CheckoutJuniorForm({
                       );
                       field.onChange(formatted);
                     }}
-                    maxLength={14}
+                    maxLength={20}
                   />
                 </FormControl>
                 <FormMessage />

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -68,12 +68,13 @@ function isCompleteAdultForm(data: unknown): data is AdultFormData {
     typeof v === "string" ? v.trim().length > 0 : v != null;
   const validEmail = (v: unknown) =>
     typeof v === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
-  const tenDigits = (v: unknown) =>
-    typeof v === "string" && v.replace(/\D/g, "").length === 10;
+  const validPhone = (v: unknown) =>
+    typeof v === "string" &&
+    /^[2-9]\d{2}[2-9]\d{6}$/.test(v.replace(/\D/g, ""));
   return (
     ["firstName", "lastName"].every((k) => filled(record[k])) &&
     validEmail(record.email) &&
-    tenDigits(record.phoneNumber)
+    validPhone(record.phoneNumber)
   );
 }
 
@@ -84,8 +85,9 @@ function isCompleteJuniorForm(data: unknown): data is JuniorSubmittedFormData {
     typeof v === "string" ? v.trim().length > 0 : v != null;
   const validEmail = (v: unknown) =>
     typeof v === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
-  const tenDigits = (v: unknown) =>
-    typeof v === "string" && v.replace(/\D/g, "").length === 10;
+  const validPhone = (v: unknown) =>
+    typeof v === "string" &&
+    /^[2-9]\d{2}[2-9]\d{6}$/.test(v.replace(/\D/g, ""));
   const age = Number(record.childAge);
   return (
     [
@@ -98,7 +100,7 @@ function isCompleteJuniorForm(data: unknown): data is JuniorSubmittedFormData {
       "preferredContactMethod",
     ].every((k) => filled(record[k])) &&
     validEmail(record.primaryContactEmail) &&
-    tenDigits(record.primaryContactPhone) &&
+    validPhone(record.primaryContactPhone) &&
     Number.isInteger(age) &&
     age >= 4 &&
     age <= 18
@@ -106,21 +108,31 @@ function isCompleteJuniorForm(data: unknown): data is JuniorSubmittedFormData {
 }
 
 // Success component — polls server-side checkout status cleanly until webhook settles
-function CheckoutSuccess() {
-  const { clearCart, refreshCart } = useCart();
+function CheckoutSuccess({
+  freeCheckoutId,
+}: {
+  freeCheckoutId?: string | null;
+}) {
+  const { clearDiscounts, refreshCart, setHeldBadgeCount, itemCount } = useCart();
   const router = useRouter();
   const searchParams = useSearchParams();
   const paymentIntentId = searchParams.get("payment_intent");
   const skipPayment = searchParams.get("free") === "true";
 
+  // Capture initial itemCount on mount so if the Stripe webhook already cleared the cart
+  // before redirect SSR (initialItemCount === 0), we don't pop the badge back to N -> 0.
+  const initialItemCountRef = useRef(itemCount);
+
   // Keep latest callbacks in refs so router.refresh() or context identity updates
   // never restart the polling effect and flicker the screen back to the spinner.
   const routerRef = useRef(router);
   routerRef.current = router;
-  const clearCartRef = useRef(clearCart);
-  clearCartRef.current = clearCart;
+  const clearDiscountsRef = useRef(clearDiscounts);
+  clearDiscountsRef.current = clearDiscounts;
   const refreshCartRef = useRef(refreshCart);
   refreshCartRef.current = refreshCart;
+  const setHeldBadgeCountRef = useRef(setHeldBadgeCount);
+  setHeldBadgeCountRef.current = setHeldBadgeCount;
 
   const [verificationState, setVerificationState] = useState<
     | "verifying"
@@ -134,41 +146,124 @@ function CheckoutSuccess() {
   const [retryCount, setRetryCount] = useState(0);
   const verifiedOrderKeyRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (verificationState !== "verified") return;
-    // Clear the cart only the first time this order's success page is shown.
-    // Coming back later (Back button, bookmark) must not wipe a NEW cart.
-    const orderKey =
-      paymentIntentId || sessionStorage.getItem("free_checkout_completed");
-    if (orderKey) {
-      const clearedKey = `checkout_cleared_${orderKey}`;
-      if (localStorage.getItem(clearedKey)) return;
-      localStorage.setItem(clearedKey, "1");
+  // Hold the pre-redirect cart badge count steady during verification so the navbar
+  // never flickers blank -> filled -> blank while the webhook finishes.
+  useLayoutEffect(() => {
+    if (verificationState === "verifying") {
+      if (skipPayment) {
+        try {
+          sessionStorage.removeItem("pending_order_badge_count");
+        } catch {
+          // Ignore storage errors
+        }
+        if (initialItemCountRef.current > 0) {
+          setHeldBadgeCountRef.current(initialItemCountRef.current);
+        }
+      } else {
+        let badgeToHold: number | null = null;
+        try {
+          const raw = sessionStorage.getItem("pending_order_badge_count");
+          const parsed = raw ? Number(raw) : 0;
+          if (
+            initialItemCountRef.current > 0 &&
+            Number.isFinite(parsed) &&
+            parsed > 0
+          ) {
+            badgeToHold = parsed;
+          } else {
+            sessionStorage.removeItem("pending_order_badge_count");
+          }
+        } catch {
+          // Ignore storage errors
+        }
+        if (
+          badgeToHold === null &&
+          retryCount === 0 &&
+          initialItemCountRef.current > 0
+        ) {
+          badgeToHold = initialItemCountRef.current;
+        }
+        if (badgeToHold !== null) {
+          setHeldBadgeCountRef.current(badgeToHold);
+        }
+      }
     }
-    void clearCartRef.current();
-    routerRef.current.refresh();
-    localStorage.removeItem("checkout_form_data");
-    localStorage.removeItem("checkout_form_drafts");
-    localStorage.removeItem("pending_checkout_id");
-    // Keep sessionStorage.free_checkout_completed for the tab session so refreshing
-    // /checkout?success=true&free=true continues showing confirmation instead of bouncing to /cart.
-  }, [verificationState, paymentIntentId]);
+    return () => {
+      setHeldBadgeCountRef.current(null);
+    };
+  }, [verificationState, skipPayment, retryCount]);
+
+  // Helper to finalize cart clearing once an order is confirmed, returning only
+  // after the refreshed cart state is committed so the navbar badge clears cleanly
+  // in the same frame that the confirmation screen renders.
+  const finalizeVerifiedOrder = async (
+    orderKey: string | null,
+    isCancelled: () => boolean,
+  ) => {
+    const clearedKey = orderKey ? `checkout_cleared_${orderKey}` : null;
+    let alreadyCleared = false;
+    try {
+      alreadyCleared = Boolean(clearedKey && localStorage.getItem(clearedKey));
+    } catch {
+      // Ignore storage errors
+    }
+    if (!alreadyCleared) {
+      clearDiscountsRef.current();
+      try {
+        localStorage.removeItem("checkout_form_data");
+        localStorage.removeItem("checkout_form_drafts");
+        localStorage.removeItem("pending_checkout_id");
+      } catch {
+        // Ignore storage errors
+      }
+      await refreshCartRef.current({ skipDiscountSync: true, force: true });
+      if (isCancelled()) return;
+      if (clearedKey) {
+        try {
+          localStorage.setItem(clearedKey, "1");
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      routerRef.current.refresh();
+    }
+    if (isCancelled()) return;
+    try {
+      sessionStorage.removeItem("pending_order_badge_count");
+    } catch {
+      // Ignore storage errors
+    }
+    setHeldBadgeCountRef.current(null);
+  };
 
   useEffect(() => {
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | null = null;
 
     if (!paymentIntentId) {
-      const freeKey = skipPayment
-        ? sessionStorage.getItem("free_checkout_completed")
-        : null;
+      let storedFreeKey: string | null = null;
+      try {
+        storedFreeKey = skipPayment
+          ? sessionStorage.getItem("free_checkout_completed")
+          : null;
+      } catch {
+        // Ignore storage errors
+      }
+      const freeKey = skipPayment ? storedFreeKey || freeCheckoutId || null : null;
       if (freeKey) {
         verifiedOrderKeyRef.current = freeKey;
-        setVerificationState("verified");
+        void finalizeVerifiedOrder(freeKey, () => cancelled).then(() => {
+          if (!cancelled) {
+            setVerificationState("verified");
+          }
+        });
       } else {
+        setHeldBadgeCountRef.current(null);
         routerRef.current.replace("/cart");
       }
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
     // Once this paymentIntentId has been verified, never regress back to the spinner
@@ -181,6 +276,15 @@ function CheckoutSuccess() {
     const MAX_ATTEMPTS = 20;
     const POLL_INTERVAL_MS = 1500;
 
+    const releaseHeldBadge = () => {
+      try {
+        sessionStorage.removeItem("pending_order_badge_count");
+      } catch {
+        // Ignore storage errors
+      }
+      setHeldBadgeCountRef.current(null);
+    };
+
     const pollOnce = async (attempt: number) => {
       if (cancelled) return;
       try {
@@ -189,6 +293,8 @@ function CheckoutSuccess() {
 
         if (result.verified) {
           verifiedOrderKeyRef.current = paymentIntentId;
+          await finalizeVerifiedOrder(paymentIntentId, () => cancelled);
+          if (cancelled) return;
           setVerificationState("verified");
           return;
         }
@@ -197,17 +303,29 @@ function CheckoutSuccess() {
           const reasonText =
             result.error ||
             "One or more items in your order were just booked by another customer. Your payment has been automatically refunded.";
-          localStorage.removeItem("pending_checkout_id");
+          try {
+            localStorage.removeItem("pending_checkout_id");
+          } catch {
+            // Ignore storage errors
+          }
           // Sync live cart & discounts (removes only invalid codes and updates live balances)
-          void refreshCartRef.current();
+          await refreshCartRef.current({ force: true });
+          if (cancelled) return;
+          releaseHeldBadge();
           setVerificationState("refunded");
           setErrorMessage(reasonText);
           return;
         }
 
         if (result.status === "refund_failed") {
-          localStorage.removeItem("pending_checkout_id");
-          void refreshCartRef.current();
+          try {
+            localStorage.removeItem("pending_checkout_id");
+          } catch {
+            // Ignore storage errors
+          }
+          await refreshCartRef.current({ force: true });
+          if (cancelled) return;
+          releaseHeldBadge();
           setVerificationState("refund_failed");
           setErrorMessage(
             result.error ||
@@ -222,17 +340,25 @@ function CheckoutSuccess() {
               void pollOnce(attempt + 1);
             }, POLL_INTERVAL_MS);
           } else {
+            releaseHeldBadge();
             setVerificationState("processing_timeout");
           }
           return;
         }
 
-        localStorage.removeItem("pending_checkout_id");
-        void refreshCartRef.current();
+        try {
+          localStorage.removeItem("pending_checkout_id");
+        } catch {
+          // Ignore storage errors
+        }
+        await refreshCartRef.current({ force: true });
+        if (cancelled) return;
+        releaseHeldBadge();
         setVerificationState("failed");
         setErrorMessage(result.error || "Payment could not be verified.");
       } catch {
         if (cancelled) return;
+        releaseHeldBadge();
         setVerificationState("failed");
         setErrorMessage(
           "We could not confirm your registration status right now. Please check your email or contact us at (248) 563-3561.",
@@ -281,11 +407,11 @@ function CheckoutSuccess() {
             .
           </p>
         </div>
-        <div className="flex gap-3 justify-center">
+        <div className="flex flex-col sm:flex-row gap-2.5 justify-center items-center">
           <Button
             size="sm"
             onClick={() => setRetryCount((c) => c + 1)}
-            className="h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
+            className="w-full sm:w-auto h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
           >
             Check Status Again
           </Button>
@@ -293,7 +419,7 @@ function CheckoutSuccess() {
             variant="outline"
             size="sm"
             onClick={() => router.push("/")}
-            className="h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
+            className="w-full sm:w-auto h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
           >
             Return to Home
           </Button>
@@ -333,12 +459,12 @@ function CheckoutSuccess() {
                 }`}
           </p>
         </div>
-        <div className="flex gap-3 justify-center">
+        <div className="flex flex-col sm:flex-row gap-2.5 justify-center items-center">
           {!isDuplicateOrder && (
             <Button
               size="sm"
               onClick={() => router.push("/cart?validate=true")}
-              className="h-10 rounded-lg px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white"
+              className="w-full sm:w-auto h-10 rounded-lg px-5 text-sm font-semibold bg-orange-500 enabled:hover:bg-orange-600 text-white"
             >
               Return to Cart
             </Button>
@@ -349,8 +475,8 @@ function CheckoutSuccess() {
             onClick={() => router.push("/")}
             className={
               isDuplicateOrder
-                ? "h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
-                : "h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
+                ? "w-full sm:w-auto h-10 rounded-lg px-5 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
+                : "w-full sm:w-auto h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
             }
           >
             Return to Home
@@ -414,19 +540,19 @@ function CheckoutSuccess() {
             or try again.
           </p>
         </div>
-        <div className="flex gap-3 justify-center">
+        <div className="flex flex-col sm:flex-row gap-2.5 justify-center items-center">
           <Button
             variant="outline"
             size="sm"
             onClick={() => router.push("/cart")}
-            className="h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
+            className="w-full sm:w-auto h-10 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 enabled:hover:bg-gray-50 enabled:hover:text-gray-900"
           >
             Return to Cart
           </Button>
           <Button
             size="sm"
             onClick={() => router.push("/")}
-            className="h-10 rounded-lg px-4 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
+            className="w-full sm:w-auto h-10 rounded-lg px-4 text-sm font-semibold bg-green-600 enabled:hover:bg-green-700 text-white"
           >
             Return to Home
           </Button>
@@ -474,14 +600,41 @@ export function CheckoutClient() {
   const [formDataList, setFormDataList] = useState<CartItemFormData[]>([]);
   const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
   const [isStep2Processing, setIsStep2Processing] = useState(false);
+  const [completedFreeCheckoutId, setCompletedFreeCheckoutId] = useState<
+    string | null
+  >(null);
   const [isValidatingStep, setIsValidatingStep] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string>("");
   const [checkoutItemErrors, setCheckoutItemErrors] = useState<string[]>([]);
   const [showReturnToCartLink, setShowReturnToCartLink] = useState(false);
 
   // Payment states
+  // step2CheckoutId is paired strictly with clientSecret for the mounted Step 2
+  // <Elements>/<EmbeddedPaymentForm> and is never mutated by cross-tab storage events.
+  // lastPendingCheckoutIdRef tracks the latest pending checkout ID across tabs solely
+  // to pass as previousCheckoutId when initializing a new PaymentIntent.
   const [clientSecret, setClientSecret] = useState<string>("");
-  const [activeCheckoutId, setActiveCheckoutId] = useState<string>("");
+  const [step2CheckoutId, setStep2CheckoutId] = useState<string>("");
+  const lastPendingCheckoutIdRef = useRef<string>("");
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem("pending_checkout_id") || "";
+      if (stored && !lastPendingCheckoutIdRef.current) {
+        lastPendingCheckoutIdRef.current = stored;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === "pending_checkout_id") {
+        lastPendingCheckoutIdRef.current = event.newValue || "";
+      } else if (event.key === null) {
+        lastPendingCheckoutIdRef.current = "";
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
   const [paymentTotal, setPaymentTotal] = useState<number>(0);
   const [serverTaxAmount, setServerTaxAmount] = useState<number | null>(null);
   const [serverTaxInclusive, setServerTaxInclusive] = useState<boolean>(false);
@@ -510,8 +663,12 @@ export function CheckoutClient() {
     refreshCart,
     syncDiscounts,
     syncDiscountValues,
+    cartPricingUpdatedNotice,
+    clearCartPricingUpdatedNotice,
   } = useCart();
 
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const appliedPromoRef = useRef(appliedPromo);
   appliedPromoRef.current = appliedPromo;
   const appliedGiftCardsRef = useRef(appliedGiftCards);
@@ -570,6 +727,7 @@ export function CheckoutClient() {
   // Reset processing lock when navigating to the success view (Next.js reuses mounted instance)
   useEffect(() => {
     if (isSuccess) {
+      isProceedingToPaymentRef.current = false;
       setIsProcessingCheckout(false);
     }
   }, [isSuccess]);
@@ -609,6 +767,39 @@ export function CheckoutClient() {
   );
   const step2OrderSnapshotKeyRef = useRef<string | null>(null);
   const step2ConflictLockedRef = useRef<boolean>(false);
+  const [isStep2ConflictLocked, setIsStep2ConflictLocked] = useState(false);
+
+  // Surface the red order-review banner on any checkout step whenever live cart sync
+  // detects a program price update or discount/gift-card balance change, without
+  // clobbering an active blocking availability error and its Return-to-Cart link.
+  useEffect(() => {
+    if (
+      !cartPricingUpdatedNotice ||
+      isSuccess ||
+      isStep2ConflictLocked ||
+      step2ConflictLockedRef.current
+    ) {
+      return;
+    }
+    if (showReturnToCartLink || checkoutItemErrors.length > 0) {
+      clearCartPricingUpdatedNotice();
+      return;
+    }
+    setCheckoutItemErrors([]);
+    setShowReturnToCartLink(false);
+    setCheckoutError(
+      "Your cart pricing or applied discounts were updated. Please review your order before proceeding to payment.",
+    );
+    clearCartPricingUpdatedNotice();
+  }, [
+    cartPricingUpdatedNotice,
+    isSuccess,
+    isStep2ConflictLocked,
+    currentStep,
+    showReturnToCartLink,
+    checkoutItemErrors.length,
+    clearCartPricingUpdatedNotice,
+  ]);
 
   // Reset server-cached Step 2 totals whenever cart/discounts change on Step 0/1,
   // and if cart items or discounts change from another tab or CartPopup while already
@@ -624,6 +815,7 @@ export function CheckoutClient() {
       setServerGiftCardAllocations(null);
       step2OrderSnapshotKeyRef.current = null;
       step2ConflictLockedRef.current = false;
+      setIsStep2ConflictLocked(false);
       return;
     }
 
@@ -647,11 +839,11 @@ export function CheckoutClient() {
       setCheckoutItemErrors([]);
       setShowReturnToCartLink(false);
       setCheckoutError(
-        "Your cart or applied discounts were updated. Please review your order before proceeding to payment.",
+        "Your cart pricing or applied discounts were updated. Please review your order before proceeding to payment.",
       );
       setCurrentStep(0);
     }
-  }, [currentOrderSnapshotKey, currentStep]);
+  }, [currentOrderSnapshotKey, currentStep, isStep2ConflictLocked]);
 
   // Validate cart availability once on initial /checkout mount (never wipe active Step 1/2 conflict UI on refreshCart)
   const hasValidatedOnMountRef = useRef(false);
@@ -662,13 +854,23 @@ export function CheckoutClient() {
     hasValidatedOnMountRef.current = true;
     const validate = async () => {
       try {
-        const pendingCheckoutId = localStorage.getItem("pending_checkout_id");
+        let pendingCheckoutId: string | null = null;
+        try {
+          pendingCheckoutId = localStorage.getItem("pending_checkout_id");
+        } catch {
+          // Ignore storage errors
+        }
         const result = await validateCartAvailability(
           items,
           pendingCheckoutId || undefined,
         );
         if (result.priceUpdates && result.priceUpdates.length > 0) {
-          await refreshCart();
+          await refreshCart({ force: true });
+          setCheckoutItemErrors([]);
+          setShowReturnToCartLink(false);
+          setCheckoutError(
+            "Your cart pricing or applied discounts were updated. Please review your order before proceeding to payment.",
+          );
         }
         if (!result.valid) {
           router.push("/cart?validate=true");
@@ -688,7 +890,12 @@ export function CheckoutClient() {
       return;
     }
 
-    const savedDataJson = localStorage.getItem("checkout_form_data");
+    let savedDataJson: string | null = null;
+    try {
+      savedDataJson = localStorage.getItem("checkout_form_data");
+    } catch {
+      // Ignore storage errors
+    }
     let savedData: Record<string, unknown> = {};
     if (savedDataJson) {
       try {
@@ -758,7 +965,12 @@ export function CheckoutClient() {
   // Save to localStorage whenever formDataList updates
   useEffect(() => {
     if (formDataList.length > 0) {
-      const existingDataString = localStorage.getItem("checkout_form_data");
+      let existingDataString: string | null = null;
+      try {
+        existingDataString = localStorage.getItem("checkout_form_data");
+      } catch {
+        // Ignore storage errors
+      }
       let dataToSave: Record<string, unknown> = {};
       if (existingDataString) {
         try {
@@ -779,7 +991,11 @@ export function CheckoutClient() {
         }
       });
 
-      localStorage.setItem("checkout_form_data", JSON.stringify(dataToSave));
+      try {
+        localStorage.setItem("checkout_form_data", JSON.stringify(dataToSave));
+      } catch {
+        // Ignore storage errors
+      }
     }
   }, [formDataList]);
 
@@ -808,8 +1024,13 @@ export function CheckoutClient() {
     }
     setFormDataList(newFormDataList);
 
-    if (index < formDataList.length - 1) {
+    const firstIncompleteIndex = newFormDataList.findIndex(
+      (f) => f.formData === null,
+    );
+    if (index < newFormDataList.length - 1) {
       setCurrentFormIndex(index + 1);
+    } else if (firstIncompleteIndex !== -1) {
+      setCurrentFormIndex(firstIncompleteIndex);
     } else {
       handleProceedToPayment(newFormDataList);
     }
@@ -849,19 +1070,76 @@ export function CheckoutClient() {
     return null;
   };
 
+  const isValidatingStepRef = useRef(false);
+  const isProceedingToPaymentRef = useRef(false);
+
   const handleContinueToRegistration = async () => {
+    if (isValidatingStepRef.current) return;
+    isValidatingStepRef.current = true;
     setIsValidatingStep(true);
     setCheckoutError("");
     setCheckoutItemErrors([]);
     setShowReturnToCartLink(false);
 
+    const prevItemsSignature = itemsRef.current
+      .map((i) => `${i.id}:${i.quantity}:${cartItemLineTotal(i).toFixed(2)}`)
+      .join("|");
+    const prevDiscountsSignature = JSON.stringify({
+      promo: appliedPromoRef.current
+        ? `${appliedPromoRef.current.discountId}:${appliedPromoRef.current.discountType}:${appliedPromoRef.current.discountValue}`
+        : null,
+      giftCards: appliedGiftCardsRef.current.map(
+        (g) => `${g.discountId}:${g.discountValue}`,
+      ),
+    });
+
     try {
-      const [validation] = await Promise.all([
-        validateCartAvailability(items),
-        syncDiscounts(),
-      ]);
-      if (validation.priceUpdates && validation.priceUpdates.length > 0) {
-        await refreshCart({ skipDiscountSync: true });
+      // Refresh sequentially before validateCartAvailability so cross-tab item,
+      // quantity, price, or discount changes settle first with no overlapping
+      // reconcileCartPricing passes.
+      const refreshResult = await refreshCart({ force: true });
+      if (refreshResult.itemsSignature === undefined) {
+        setCheckoutError(
+          "Unable to verify current availability. Please try again.",
+        );
+        return;
+      }
+      if (itemsRef.current.length === 0) {
+        return;
+      }
+      const nextDiscountsSignature = JSON.stringify({
+        promo: appliedPromoRef.current
+          ? `${appliedPromoRef.current.discountId}:${appliedPromoRef.current.discountType}:${appliedPromoRef.current.discountValue}`
+          : null,
+        giftCards: appliedGiftCardsRef.current.map(
+          (g) => `${g.discountId}:${g.discountValue}`,
+        ),
+      });
+      const cartChangedInAnotherTab =
+        refreshResult.itemsSignature !== prevItemsSignature;
+      const discountsChanged =
+        refreshResult.discountsChanged ||
+        nextDiscountsSignature !== prevDiscountsSignature;
+      if (
+        refreshResult.hadPriceUpdates ||
+        discountsChanged ||
+        cartChangedInAnotherTab
+      ) {
+        clearCartPricingUpdatedNotice();
+        setCheckoutItemErrors([]);
+        setShowReturnToCartLink(false);
+        setCheckoutError(
+          "Your cart pricing or applied discounts were updated. Please review your order before proceeding to payment.",
+        );
+        return;
+      }
+
+      const validation = await validateCartAvailability(itemsRef.current);
+      const hadValidationPriceUpdates = Boolean(
+        validation.priceUpdates && validation.priceUpdates.length > 0,
+      );
+      if (hadValidationPriceUpdates) {
+        await refreshCart({ skipDiscountSync: true, force: true });
       }
       if (!validation.valid) {
         const detailedErrors =
@@ -877,6 +1155,30 @@ export function CheckoutClient() {
         setShowReturnToCartLink(true);
         return;
       }
+      const postValidationDiscountsSignature = JSON.stringify({
+        promo: appliedPromoRef.current
+          ? `${appliedPromoRef.current.discountId}:${appliedPromoRef.current.discountType}:${appliedPromoRef.current.discountValue}`
+          : null,
+        giftCards: appliedGiftCardsRef.current.map(
+          (g) => `${g.discountId}:${g.discountValue}`,
+        ),
+      });
+      const postValidationItemsSignature = itemsRef.current
+        .map((i) => `${i.id}:${i.quantity}:${cartItemLineTotal(i).toFixed(2)}`)
+        .join("|");
+      if (
+        hadValidationPriceUpdates ||
+        postValidationItemsSignature !== prevItemsSignature ||
+        postValidationDiscountsSignature !== prevDiscountsSignature
+      ) {
+        clearCartPricingUpdatedNotice();
+        setCheckoutItemErrors([]);
+        setShowReturnToCartLink(false);
+        setCheckoutError(
+          "Your cart pricing or applied discounts were updated. Please review your order before proceeding to payment.",
+        );
+        return;
+      }
       setCurrentStep(1);
     } catch (error) {
       console.error("Step validation error:", error);
@@ -884,12 +1186,14 @@ export function CheckoutClient() {
         "Unable to verify current availability. Please try again.",
       );
     } finally {
+      isValidatingStepRef.current = false;
       setIsValidatingStep(false);
     }
   };
 
   const handleProceedToPayment = async (allFormData: CartItemFormData[]) => {
-    if (isProcessingCheckout) return;
+    if (isProceedingToPaymentRef.current || isProcessingCheckout) return;
+    isProceedingToPaymentRef.current = true;
     setIsProcessingCheckout(true);
     setCheckoutError("");
     setCheckoutItemErrors([]);
@@ -899,6 +1203,9 @@ export function CheckoutClient() {
     const submittedGiftCardIds = appliedGiftCards
       .map((g) => g.discountId)
       .join(",");
+    const submittedItemsSignature = items
+      .map((i) => `${i.id}:${i.quantity}:${cartItemLineTotal(i).toFixed(2)}`)
+      .join("|");
 
     try {
       const result = await createCheckoutPaymentIntent({
@@ -922,54 +1229,92 @@ export function CheckoutClient() {
         giftCardCode: appliedGiftCards[0]?.code,
         giftCardId: appliedGiftCards[0]?.discountId,
         discountAmount: discountAmount > 0 ? discountAmount : undefined,
-        previousCheckoutId: activeCheckoutId || undefined,
+        expectedPromoDiscount: promoDiscountAmount,
+        expectedGiftCardBalances: appliedGiftCards.map((g) => ({
+          id: g.discountId,
+          balance: g.discountValue,
+        })),
+        previousCheckoutId:
+          (() => {
+            try {
+              const stored = localStorage.getItem("pending_checkout_id");
+              if (stored) return stored;
+            } catch {
+              // Ignore storage errors
+            }
+            return lastPendingCheckoutIdRef.current || undefined;
+          })(),
       });
 
       if (result.success && result.skipPayment) {
         // Gift card or 100% promo fully covers the order — no Stripe needed
-        localStorage.removeItem("checkout_form_data");
-        localStorage.removeItem("checkout_form_drafts");
-        localStorage.removeItem("pending_checkout_id");
-        sessionStorage.setItem(
-          "free_checkout_completed",
-          result.checkoutId || "1",
-        );
+        const freeId = result.checkoutId || "1";
+        lastPendingCheckoutIdRef.current = "";
+        setCompletedFreeCheckoutId(freeId);
+        try {
+          localStorage.removeItem("checkout_form_data");
+          localStorage.removeItem("checkout_form_drafts");
+          localStorage.removeItem("pending_checkout_id");
+          sessionStorage.removeItem("pending_order_badge_count");
+          sessionStorage.setItem("free_checkout_completed", freeId);
+        } catch {
+          // Ignore storage errors (e.g., strict private browsing / full storage)
+        }
         router.push("/checkout?success=true&free=true");
         return;
       }
 
       if (result.success && result.clientSecret) {
+        // Persist checkoutId immediately so even if post-PI drift aborts entering
+        // Step 2, the next retry passes previousCheckoutId and cancels this PI.
+        if (result.checkoutId) {
+          lastPendingCheckoutIdRef.current = result.checkoutId;
+          try {
+            localStorage.setItem("pending_checkout_id", result.checkoutId);
+          } catch {
+            // Ignore storage errors
+          }
+        }
+
         // Refresh reconciled program prices BEFORE setting clientSecret / Step 2 state,
         // so the currentStep < 2 reset effect cannot wipe clientSecret or server totals
         // if a cart/focus refresh lands mid-await.
         // Skip discount sync here because createCheckoutPaymentIntent already returned live
         // validatedPromo / validatedGiftCards, which we apply below via syncDiscountValues.
-        await refreshCart({ skipDiscountSync: true });
+        const refreshResult = await refreshCart({
+          skipDiscountSync: true,
+          force: true,
+        });
 
-        // Guard against cross-tab promo/gift-card add/remove while createCheckoutPaymentIntent
-        // was in flight (prevents showing a mismatched Order Summary / charging stale discounts).
+        // Guard against cross-tab cart item/price or promo/gift-card changes while
+        // createCheckoutPaymentIntent was in flight (prevents showing mismatched Order Summary vs PI total).
         const currentPromoId = appliedPromoRef.current?.discountId ?? null;
         const currentGiftCardIds = appliedGiftCardsRef.current
           .map((g) => g.discountId)
           .join(",");
+        const itemsDrifted =
+          refreshResult.hadPriceUpdates ||
+          refreshResult.itemsSignature !== submittedItemsSignature;
         if (
+          itemsDrifted ||
           currentPromoId !== submittedPromoId ||
           currentGiftCardIds !== submittedGiftCardIds
         ) {
           resetPaymentPreviewState();
+          clearCartPricingUpdatedNotice();
           setCheckoutError(
-            "Your applied discounts were updated in another tab. Please review your order before proceeding to payment.",
+            itemsDrifted
+              ? "Your cart pricing or items were updated. Please review your order before proceeding to payment."
+              : "Your applied discounts were updated in another tab. Please review your order before proceeding to payment.",
           );
           setCurrentStep(0);
+          isProceedingToPaymentRef.current = false;
           setIsProcessingCheckout(false);
           return;
         }
 
         setClientSecret(result.clientSecret);
-        if (result.checkoutId) {
-          setActiveCheckoutId(result.checkoutId);
-          localStorage.setItem("pending_checkout_id", result.checkoutId);
-        }
+        setStep2CheckoutId(result.checkoutId || "");
         const authoritativeTotal =
           typeof result.chargeAmount === "number"
             ? result.chargeAmount
@@ -1014,7 +1359,9 @@ export function CheckoutClient() {
 
         step2OrderSnapshotKeyRef.current = null;
         step2ConflictLockedRef.current = false;
+        setIsStep2ConflictLocked(false);
         setCurrentStep(2); // Move to Payment Step in the same batch as server state
+        isProceedingToPaymentRef.current = false;
         setIsProcessingCheckout(false);
       } else {
         const detailed = Array.isArray(result.itemErrors)
@@ -1022,19 +1369,27 @@ export function CheckoutClient() {
           : [];
         const errMsg = result.error || "Failed to initialize payment";
         const isDiscountFailure = /gift card|promo code/i.test(errMsg);
+        const isAvailabilityIssue = Boolean(
+          result.availabilityError || detailed.length > 0,
+        );
         setCheckoutItemErrors(detailed);
-        setShowReturnToCartLink(Boolean(result.availabilityError || detailed.length > 0));
-        const { discountsChanged } = await refreshCart();
+        setShowReturnToCartLink(isAvailabilityIssue);
+        const { discountsChanged } = await refreshCart({ force: true });
+        if (isAvailabilityIssue) {
+          clearCartPricingUpdatedNotice();
+        }
         setCheckoutError(
           isDiscountFailure && discountsChanged
             ? "Please review the updated order total before continuing to payment."
             : errMsg,
         );
+        isProceedingToPaymentRef.current = false;
         setIsProcessingCheckout(false);
       }
     } catch (error) {
       console.error("Checkout error:", error);
       setCheckoutError("An unexpected error occurred. Please try again.");
+      isProceedingToPaymentRef.current = false;
       setIsProcessingCheckout(false);
     }
   };
@@ -1047,8 +1402,8 @@ export function CheckoutClient() {
     return (
       <div className="min-h-screen bg-gray-100 py-8 px-4">
         <div className="container mx-auto max-w-2xl">
-          <Card className="p-8 bg-white shadow-lg">
-            <CheckoutSuccess />
+          <Card className="p-6 sm:p-8 bg-white shadow-lg">
+            <CheckoutSuccess freeCheckoutId={completedFreeCheckoutId} />
           </Card>
         </div>
       </div>
@@ -1088,6 +1443,7 @@ export function CheckoutClient() {
     step2ConflictLockedRef.current = false;
     step2OrderSnapshotKeyRef.current = null;
     setClientSecret("");
+    setStep2CheckoutId("");
     setServerTaxAmount(null);
     setServerTaxInclusive(false);
     setServerChargeAmount(null);
@@ -1295,6 +1651,11 @@ export function CheckoutClient() {
                                   alt={item.program?.name || "Program"}
                                   fill
                                   quality={95}
+                                  unoptimized={
+                                    typeof programImage === "string"
+                                      ? programImage.toLowerCase().endsWith(".gif")
+                                      : programImage.src.toLowerCase().endsWith(".gif")
+                                  }
                                   className={
                                     isContainImage
                                       ? "object-contain p-0.5"
@@ -1536,8 +1897,9 @@ export function CheckoutClient() {
                       </p>
                     </div>
 
-                    {clientSecret && activeCheckoutId && (
+                    {clientSecret && step2CheckoutId && (
                       <Elements
+                        key={clientSecret}
                         stripe={stripePromise}
                         options={{
                           clientSecret,
@@ -1546,10 +1908,11 @@ export function CheckoutClient() {
                       >
                         <EmbeddedPaymentForm
                           clientSecret={clientSecret}
-                          checkoutId={activeCheckoutId}
+                          checkoutId={step2CheckoutId}
                           totalAmount={paymentTotal}
                           onBeforeDiscountReset={() => {
                             step2ConflictLockedRef.current = true;
+                            setIsStep2ConflictLocked(true);
                             setServerTaxAmount(null);
                             setServerTaxInclusive(false);
                             setServerChargeAmount(null);
@@ -1558,9 +1921,12 @@ export function CheckoutClient() {
                           }}
                           onStep2LockChange={(locked) => {
                             step2ConflictLockedRef.current = locked;
+                            setIsStep2ConflictLocked(locked);
                           }}
                           onProcessingChange={setIsStep2Processing}
                           onBack={() => {
+                            step2ConflictLockedRef.current = false;
+                            setIsStep2ConflictLocked(false);
                             resetPaymentPreviewState();
                             setCurrentStep(1);
                           }}
@@ -1595,7 +1961,9 @@ export function CheckoutClient() {
               {/* Discount Code Section (locked once PaymentIntent is initialized on Step 2) */}
               {currentStep < 2 && (
                 <div className="mb-4">
-                  <DiscountSection />
+                  <DiscountSection
+                    disabled={isProcessingCheckout || isValidatingStep}
+                  />
                 </div>
               )}
 

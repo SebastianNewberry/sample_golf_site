@@ -6,7 +6,7 @@ export interface AvailabilityRule {
 }
 
 export interface Interval {
-  info: any;
+  info: unknown;
   start: string;
   end: string;
 }
@@ -101,7 +101,21 @@ export const toESTTimeString = (date: Date) => {
   return `${h}:${m}`;
 };
 
-export function extractBookedSessions(sessions: any[]): BookedSession[] {
+interface RawBookedSessionInput {
+  schedule?: unknown;
+  startDate: Date | string;
+  endDate: Date | string;
+}
+
+interface RawScheduleSlot {
+  date?: unknown;
+  startTime: string;
+  endTime: string;
+}
+
+export function extractBookedSessions(
+  sessions: RawBookedSessionInput[],
+): BookedSession[] {
   return sessions.flatMap((s) => {
     let sched = s.schedule;
     if (typeof sched === "string") {
@@ -113,7 +127,7 @@ export function extractBookedSessions(sessions: any[]): BookedSession[] {
     }
 
     if (Array.isArray(sched) && sched.length > 0) {
-      return sched.map((slot: any) => {
+      return (sched as RawScheduleSlot[]).map((slot) => {
         // Anchor YYYY-MM-DD at noon UTC so it always resolves to the same calendar day in America/New_York
         const datePart =
           typeof slot.date === "string" ? slot.date.split("T")[0] : "";

@@ -187,7 +187,7 @@ async function applySessionEnrollmentSnapshot(
       .where(eq(programSession.id, programSessionId))
       .limit(1);
 
-    if (!sessionRow) return null;
+    if (!sessionRow || sessionRow.syncWithGoogleCalendar === false) return null;
 
     const activeIntegration = await getActiveGoogleCalendarIntegration({
       calendarId: sessionRow.googleCalendarId,

@@ -54,6 +54,8 @@ interface ProgramSuggestion {
   id: string;
   name: string;
   type: string;
+  schedulingType?: string | null;
+  duration?: string | null;
   price: string;
   description: string;
   pricingOptions?: GiftCardPricingOption[] | string | null;
@@ -105,7 +107,7 @@ function StepOne({
 
     for (const p of programs) {
       let options: GiftCardPricingOption[] = [];
-      if (p.pricingOptions) {
+      if (p.schedulingType !== "session" && p.pricingOptions) {
         try {
           const parsed: unknown =
             typeof p.pricingOptions === "string"
@@ -122,16 +124,20 @@ function StepOne({
       if (options.length > 0) {
         // Filter affordable options, then deduplicate:
         // for the same duration+type, keep only the highest-session-count option.
-        const affordableOptions = options.filter(
-          (opt) => parseFloat(String(opt.price)) <= amt,
-        );
+        const affordableOptions = options.filter((opt) => {
+          const optPrice = parseFloat(String(opt.price));
+          return Number.isFinite(optPrice) && optPrice > 0 && optPrice <= amt;
+        });
 
         // Group by type key and keep the best (most sessions) per group
+        const isSeriesProgram = p.schedulingType === "series";
         const bestByKey = new Map<string, GiftCardPricingOption>();
         for (const opt of affordableOptions) {
-          const key = opt.isOnCourse
-            ? `oncourse-${opt.playersCount ?? 1}`
-            : `lesson-${opt.durationMinutes ?? 60}`;
+          const key = isSeriesProgram
+            ? "series"
+            : opt.isOnCourse
+              ? `oncourse-${opt.playersCount ?? 1}`
+              : `lesson-${opt.durationMinutes ?? 60}`;
           const existing = bestByKey.get(key);
           if (!existing || (opt.sessionCount ?? 1) > (existing.sessionCount ?? 1)) {
             bestByKey.set(key, opt);
@@ -144,7 +150,20 @@ function StepOne({
 
         for (const opt of dedupedOptions) {
           let desc: string;
-          if (opt.isOnCourse) {
+          const sessionLabel =
+            (opt.sessionCount ?? 1) > 1
+              ? `${opt.sessionCount} Sessions`
+              : "1 Session";
+          if (isSeriesProgram) {
+            const cleanTitle = opt.title?.trim() || opt.label?.trim();
+            if (opt.durationMinutes) {
+              desc = `${opt.durationMinutes} Minutes — ${sessionLabel}`;
+            } else if (cleanTitle) {
+              desc = p.duration ? `${cleanTitle} (${p.duration} each)` : cleanTitle;
+            } else {
+              desc = p.duration ? `${p.duration} — ${sessionLabel}` : sessionLabel;
+            }
+          } else if (opt.isOnCourse) {
             const playerLabel =
               (opt.playersCount ?? 1) > 1
                 ? `${opt.playersCount} Golfers`
@@ -156,10 +175,6 @@ function StepOne({
             desc = `On-Course Coaching — ${playerLabel}${coachLabel}`;
           } else {
             const mins = opt.durationMinutes || 60;
-            const sessionLabel =
-              (opt.sessionCount ?? 1) > 1
-                ? `${opt.sessionCount} Sessions`
-                : "1 Session";
             desc = `${mins} Minutes — ${sessionLabel}`;
           }
 
@@ -171,8 +186,9 @@ function StepOne({
             description: desc,
           });
         }
-      } else {
-        if (parseFloat(p.price) <= amt) {
+      } else if (p.schedulingType === "session") {
+        const basePrice = parseFloat(p.price);
+        if (Number.isFinite(basePrice) && basePrice > 0 && basePrice <= amt) {
           flattened.push(p);
         }
       }
@@ -445,7 +461,10 @@ function StepOne({
               const isContainLogo =
                 shouldContainProgramImage(null, p.id.split("-").slice(0, 5).join("-")) ||
                 info.img === PROGRAM_IMAGES.golfReadyLevel1 ||
-                info.img === PROGRAM_IMAGES.golfReadyLevel2;
+                info.img === PROGRAM_IMAGES.golfReadyLevel2 ||
+                info.img === PROGRAM_IMAGES.adultPrivateInstruction;
+              const isAnimatedGif =
+                info.img === PROGRAM_IMAGES.juniorDevelopmentSeries;
 
               const numericPrice = parseFloat(p.price);
               const quantity =
@@ -459,12 +478,14 @@ function StepOne({
                   rel="noopener noreferrer"
                   className="group flex flex-col rounded-xl border border-gray-200 overflow-hidden bg-white hover:border-[hsl(var(--golf-orange))]/50 hover:shadow-md transition-all h-full"
                 >
-                  <div className="w-full h-24 relative overflow-hidden bg-gray-100">
+                  <div className="w-full h-24 relative overflow-hidden bg-gray-100 border-b border-gray-100">
                     <Image
                       src={programImage}
                       alt={p.name}
                       fill
-                      sizes="256px"
+                      quality={95}
+                      sizes="(max-width: 640px) 100vw, 480px"
+                      unoptimized={isAnimatedGif}
                       className={
                         isContainLogo ? "object-contain p-1.5" : "object-contain"
                       }
@@ -536,11 +557,23 @@ function PaymentForm({
   const stripe = useStripe();
   const elements = useElements();
   const [isProcessing, setIsProcessing] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isPaymentComplete, setIsPaymentComplete] = useState(false);
   const [paymentFieldError, setPaymentFieldError] = useState<string | null>(
     null,
   );
+
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        submittingRef.current = false;
+        setIsProcessing(false);
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
 
   const handlePaymentChange = (event: StripePaymentElementChangeEvent) => {
     setIsPaymentComplete(event.complete);
@@ -549,10 +582,20 @@ function PaymentForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stripe || !elements || isProcessing) return;
+    if (
+      !stripe ||
+      !elements ||
+      submittingRef.current ||
+      isProcessing ||
+      !isPaymentComplete
+    ) {
+      return;
+    }
 
+    submittingRef.current = true;
     setIsProcessing(true);
     setErrorMessage(null);
+    let completed = false;
 
     try {
       const { error: submitError } = await elements.submit();
@@ -574,9 +617,11 @@ function PaymentForm({
       if (error) {
         setErrorMessage(error.message || "An error occurred during payment.");
       } else if (paymentIntent?.status === "processing") {
+        completed = true;
         onProcessing();
         return;
       } else if (paymentIntent?.status === "succeeded") {
+        completed = true;
         onSuccess();
         return;
       } else {
@@ -590,7 +635,10 @@ function PaymentForm({
         "Unable to complete payment right now. Please check your connection and try again.",
       );
     } finally {
-      setIsProcessing(false);
+      if (!completed) {
+        submittingRef.current = false;
+        setIsProcessing(false);
+      }
     }
   };
 
@@ -719,7 +767,7 @@ function PaymentForm({
         </div>
       </div>
       {submitDisabled && !isProcessing && (
-        <p className="text-xs text-gray-500 text-right sm:hidden">
+        <p className="text-xs text-gray-500 text-center sm:hidden">
           {completePurchaseDisabledHint()}
         </p>
       )}
@@ -734,12 +782,14 @@ function SuccessScreen({
   code,
   amount,
   paymentIntentId,
+  paymentIntentClientSecret,
   initiallyActivated = false,
   onBuyAnother,
 }: {
   code: string;
   amount: number;
   paymentIntentId?: string;
+  paymentIntentClientSecret?: string;
   initiallyActivated?: boolean;
   onBuyAnother: () => void;
 }) {
@@ -749,7 +799,7 @@ function SuccessScreen({
   const [pollRun, setPollRun] = useState(0);
 
   useEffect(() => {
-    if (isActivated || !paymentIntentId) return;
+    if (isActivated || !paymentIntentId || !paymentIntentClientSecret) return;
     let cancelled = false;
     let attempts = 0;
     const maxAttempts = 8;
@@ -760,7 +810,10 @@ function SuccessScreen({
       if (cancelled) return;
       attempts++;
       try {
-        const res = await verifyGiftCardPurchase(paymentIntentId);
+        const res = await verifyGiftCardPurchase(
+          paymentIntentId,
+          paymentIntentClientSecret,
+        );
         if (cancelled) return;
         if (res.activated) {
           setIsActivated(true);
@@ -784,7 +837,7 @@ function SuccessScreen({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [isActivated, paymentIntentId, pollRun]);
+  }, [isActivated, paymentIntentId, paymentIntentClientSecret, pollRun]);
 
   const formattedCode = `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8, 12)}`;
 
@@ -906,6 +959,7 @@ export default function GiftCardPurchaseClient() {
   const [pendingGiftCardId, setPendingGiftCardId] = useState<string | undefined>(undefined);
   const [pendingPaymentIntentId, setPendingPaymentIntentId] = useState<string | undefined>(undefined);
   const [completedPaymentIntentId, setCompletedPaymentIntentId] = useState<string | undefined>(undefined);
+  const [completedClientSecret, setCompletedClientSecret] = useState<string | undefined>(undefined);
   const [giftCardCode, setGiftCardCode] = useState("");
   const [giftCardActivated, setGiftCardActivated] = useState(false);
   const [purchaseAmount, setPurchaseAmount] = useState(0);
@@ -918,17 +972,25 @@ export default function GiftCardPurchaseClient() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const paymentIntentId = params.get("payment_intent");
+    const paymentIntentClientSecret = params.get("payment_intent_client_secret");
     if (!paymentIntentId) return;
+
+    if (!paymentIntentClientSecret) {
+      setError("Could not verify your payment link. Please check your email for your gift card code.");
+      window.history.replaceState({}, "", "/gift-cards");
+      return;
+    }
 
     let cancelled = false;
     setIsVerifyingRedirect(true);
     setError(null);
 
-    verifyGiftCardPurchase(paymentIntentId)
+    verifyGiftCardPurchase(paymentIntentId, paymentIntentClientSecret)
       .then((res) => {
         if (cancelled) return;
         if (res.status === "succeeded" && res.code) {
           setCompletedPaymentIntentId(paymentIntentId);
+          setCompletedClientSecret(paymentIntentClientSecret);
           setGiftCardCode(res.code);
           setGiftCardActivated(Boolean(res.activated));
           setPurchaseAmount(res.amount || 0);
@@ -1080,7 +1142,7 @@ export default function GiftCardPurchaseClient() {
             </div>
           )}
 
-          <CardContent className="p-6 sm:p-8">
+          <CardContent className="p-4 sm:p-8">
             {error && (
               <div className="mb-6 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
                 {error}
@@ -1115,6 +1177,7 @@ export default function GiftCardPurchaseClient() {
                 <PaymentForm
                   onSuccess={() => {
                     setCompletedPaymentIntentId(pendingPaymentIntentId);
+                    setCompletedClientSecret(clientSecret || undefined);
                     setGiftCardActivated(false);
                     setPendingGiftCardId(undefined);
                     setPendingPaymentIntentId(undefined);
@@ -1165,6 +1228,7 @@ export default function GiftCardPurchaseClient() {
                 code={giftCardCode}
                 amount={purchaseAmount}
                 paymentIntentId={completedPaymentIntentId}
+                paymentIntentClientSecret={completedClientSecret}
                 initiallyActivated={giftCardActivated}
                 onBuyAnother={() => {
                   setStep(1);
@@ -1172,6 +1236,7 @@ export default function GiftCardPurchaseClient() {
                   setPendingGiftCardId(undefined);
                   setPendingPaymentIntentId(undefined);
                   setCompletedPaymentIntentId(undefined);
+                  setCompletedClientSecret(undefined);
                   setGiftCardActivated(false);
                   setGiftCardCode("");
                   setFormData({

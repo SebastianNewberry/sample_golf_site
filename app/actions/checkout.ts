@@ -1,7 +1,7 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { and, count, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import { fromZonedTime } from "date-fns-tz";
 import { z } from "zod";
 import stripe from "@/lib/stripe";
@@ -109,7 +109,10 @@ const adultFormSchema = z.object({
   phoneNumber: z
     .string()
     .trim()
-    .refine((v) => v.replace(/\D/g, "").length === 10, "Enter a 10-digit phone number"),
+    .refine(
+      (v) => /^[2-9]\d{2}[2-9]\d{6}$/.test(v.replace(/\D/g, "")),
+      "Enter a valid 10-digit US phone number",
+    ),
   additionalComments: z.string().optional(),
 });
 
@@ -120,7 +123,10 @@ const juniorFormSchema = z.object({
   primaryContactPhone: z
     .string()
     .trim()
-    .refine((v) => v.replace(/\D/g, "").length === 10, "Enter a 10-digit parent phone number"),
+    .refine(
+      (v) => /^[2-9]\d{2}[2-9]\d{6}$/.test(v.replace(/\D/g, "")),
+      "Enter a valid 10-digit US parent phone number",
+    ),
   phoneType: z.enum(["mobile", "home", "work"]),
   preferredContactMethod: z.enum(["text", "email"]),
   childFirstName: z.string().trim().min(1, "Child first name is required"),
@@ -162,6 +168,8 @@ interface CheckoutData {
   discountType?: "gift_card" | "promo";
   discountId?: string;
   discountAmount?: number;
+  expectedPromoDiscount?: number;
+  expectedGiftCardBalances?: Array<{ id: string; balance: number }>;
   previousCheckoutId?: string;
 }
 
@@ -271,6 +279,15 @@ export async function createCheckoutPaymentIntent(data: CheckoutData) {
             : "One or more items in your cart are no longer available. Please return to your cart to resolve the issue.",
         itemErrors: itemErrorList,
         availabilityError: true,
+      };
+    }
+
+    if (availability.priceUpdates && availability.priceUpdates.length > 0) {
+      return {
+        success: false,
+        error:
+          "Your cart pricing was updated. Please review your order before proceeding to payment.",
+        priceUpdated: true,
       };
     }
 
@@ -553,6 +570,41 @@ export async function createCheckoutPaymentIntent(data: CheckoutData) {
     const chargeAmount = rawChargeAmountCents < 50 ? 0 : rawChargeAmount;
     const chargeAmountCents = rawChargeAmountCents < 50 ? 0 : rawChargeAmountCents;
 
+    // Verify client-seen subtotal, promo discount, and live gift card balances before
+    // charging or auto-deducting a $0 gift card order (uses tax-independent values so
+    // Stripe Tax rate differences never cause false retry loops).
+    const subtotalShifted =
+      Number.isFinite(data.totalAmount) &&
+      Math.abs(serverTotalAmount - data.totalAmount) > 0.01;
+    const promoShifted =
+      typeof data.expectedPromoDiscount === "number" &&
+      Math.abs(validatedPromoAmount - data.expectedPromoDiscount) > 0.01;
+    let giftCardBalanceShifted = false;
+    if (Array.isArray(data.expectedGiftCardBalances) && data.expectedGiftCardBalances.length > 0) {
+      const expectedById = new Map(
+        data.expectedGiftCardBalances.map((g) => [g.id, g.balance]),
+      );
+      for (const gc of validatedGiftCards) {
+        const expectedBal = expectedById.get(gc.id);
+        if (
+          typeof expectedBal === "number" &&
+          Math.abs(gc.liveBalance - expectedBal) > 0.01
+        ) {
+          giftCardBalanceShifted = true;
+          break;
+        }
+      }
+    }
+
+    if (subtotalShifted || promoShifted || giftCardBalanceShifted) {
+      return {
+        success: false,
+        error:
+          "Your cart pricing or applied discounts were updated. Please review your order before proceeding to payment.",
+        priceUpdated: true,
+      };
+    }
+
     const promoLabel =
       validatedPromoAmount > 0
         ? `Promo (${validatedPromoDetails?.code ?? promoInput?.code ?? ""})`
@@ -596,6 +648,26 @@ export async function createCheckoutPaymentIntent(data: CheckoutData) {
         : {}),
     };
 
+    // Best-effort cancel any superseded pending PaymentIntent belonging to this same cart
+    // (runs before both the $0 fulfillment branch and new PaymentIntent creation).
+    if (data.previousCheckoutId) {
+      try {
+        const prevSession = await getCheckoutSessionByCheckoutId(
+          data.previousCheckoutId,
+        );
+        if (
+          prevSession &&
+          prevSession.cartId === cart.id &&
+          (prevSession.status === "pending" || prevSession.status === "failed") &&
+          prevSession.stripePaymentIntentId?.startsWith("pi_")
+        ) {
+          await stripe.paymentIntents.cancel(prevSession.stripePaymentIntentId);
+        }
+      } catch {
+        // Ignore if already succeeded/canceled
+      }
+    }
+
     // --------------------------------------------------------
     // FULL COVERAGE ($0 order): Gift card or 100% promo covers entire order
     // Fulfill everything atomically inside a single Postgres transaction!
@@ -609,9 +681,9 @@ export async function createCheckoutPaymentIntent(data: CheckoutData) {
 
       try {
         const txOutcome = await withTransaction(async (tx) => {
-          // Serialize double-submits / concurrent tabs on the same cart
+          // Serialize double-submits, concurrent tabs, and cart edits on the same cart
           await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_fulfill_${cart.id}`}))`,
+            sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_lock_${cart.id}`}))`,
           );
 
           // Confirm cart & exact cart items still match inside lock (rejects racing duplicate submits or tab edits)
@@ -630,7 +702,9 @@ export async function createCheckoutPaymentIntent(data: CheckoutData) {
           const lockedCartItems = await tx
             .select({ id: cartItemTable.id, quantity: cartItemTable.quantity })
             .from(cartItemTable)
-            .where(eq(cartItemTable.cartId, cart.id));
+            .where(eq(cartItemTable.cartId, cart.id))
+            .orderBy(asc(cartItemTable.id))
+            .for("update");
 
           let lockedMatches =
             lockedCartItems.length === submittedCountByCartItem.size;
@@ -745,7 +819,29 @@ export async function createCheckoutPaymentIntent(data: CheckoutData) {
             .set({ status: "completed", completedAt: new Date() })
             .where(eq(checkoutSession.id, savedSession.id));
 
-          await tx.delete(cartTable).where(eq(cartTable.id, cart.id));
+          // Delete only the fulfilled cart items, and delete the cart row only when empty
+          // so a concurrent item added in another tab is never cascade-deleted.
+          const fulfilledCartItemIds = Array.from(
+            submittedCountByCartItem.keys(),
+          );
+          if (fulfilledCartItemIds.length > 0) {
+            await tx
+              .delete(cartItemTable)
+              .where(
+                and(
+                  eq(cartItemTable.cartId, cart.id),
+                  inArray(cartItemTable.id, fulfilledCartItemIds),
+                ),
+              );
+          }
+          await tx
+            .delete(cartTable)
+            .where(
+              and(
+                eq(cartTable.id, cart.id),
+                sql`NOT EXISTS (SELECT 1 FROM cart_item WHERE cart_id = ${cart.id})`,
+              ),
+            );
 
           return {
             ...fulfillmentResult,
@@ -808,25 +904,6 @@ export async function createCheckoutPaymentIntent(data: CheckoutData) {
           };
         }
         throw err;
-      }
-    }
-
-    // Best-effort cancel any superseded pending PaymentIntent belonging to this same cart
-    if (data.previousCheckoutId) {
-      try {
-        const prevSession = await getCheckoutSessionByCheckoutId(
-          data.previousCheckoutId,
-        );
-        if (
-          prevSession &&
-          prevSession.cartId === cart.id &&
-          prevSession.status === "pending" &&
-          prevSession.stripePaymentIntentId?.startsWith("pi_")
-        ) {
-          await stripe.paymentIntents.cancel(prevSession.stripePaymentIntentId);
-        }
-      } catch {
-        // Ignore if already succeeded/canceled
       }
     }
 
@@ -1208,13 +1285,46 @@ async function fulfillOrderInTransaction(
         seenSlotsInItem.add(dupKey);
       }
 
-      // Compute max allowed players for this private cart item
+      // Verify private package structure & compute max allowed players inside tx
       const meta = parseCartMetadata(item.metadata);
       const options = parsePricingOptions(programRow.pricingOptions);
-      const matchedOpt =
-        typeof meta.packageId === "string"
-          ? options.find((o) => o.id === meta.packageId)
-          : undefined;
+      const hasPackageId =
+        typeof meta.packageId === "string" && meta.packageId.length > 0;
+      const matchedOpt = hasPackageId
+        ? options.find((o) => o.id === meta.packageId)
+        : undefined;
+      if (hasPackageId && !matchedOpt) {
+        throw new CheckoutConflictError(
+          `The selected pricing package for ${programRow.name} is no longer available.`,
+        );
+      }
+      if (matchedOpt) {
+        const rawExpectedSessions = Number(matchedOpt.sessionCount);
+        const expectedSessions =
+          Number.isFinite(rawExpectedSessions) && rawExpectedSessions > 0
+            ? rawExpectedSessions
+            : 1;
+        if (slots.length !== expectedSessions) {
+          throw new CheckoutConflictError(
+            `${programRow.name}'s package structure changed. Please return to your cart and try again.`,
+          );
+        }
+        const rawExpectedDuration = Number(matchedOpt.durationMinutes);
+        const expectedDuration =
+          Number.isFinite(rawExpectedDuration) && rawExpectedDuration > 0
+            ? rawExpectedDuration
+            : 60;
+        for (const s of slots) {
+          const [sh, sm] = s.startTime.split(":").map(Number);
+          const [eh, em] = s.endTime.split(":").map(Number);
+          const dur = eh * 60 + em - (sh * 60 + sm);
+          if (dur !== expectedDuration) {
+            throw new CheckoutConflictError(
+              `${programRow.name}'s lesson duration changed. Please return to your cart and try again.`,
+            );
+          }
+        }
+      }
       const maxPlayersForItem = Number(matchedOpt?.playersCount) || 1;
 
       slots.forEach((slot, slotIndex) => {
@@ -1281,15 +1391,30 @@ async function fulfillOrderInTransaction(
             `The ${programRow.name} package you picked is no longer offered. Please remove it from your cart and choose again.`,
           );
         }
-        const expectedCount = Number(seriesOption.sessionCount) || 0;
-        if (expectedCount > 0 && slots.length !== expectedCount) {
+        const rawExpectedCount = Number(seriesOption.sessionCount);
+        const expectedCount =
+          Number.isFinite(rawExpectedCount) && rawExpectedCount > 0
+            ? rawExpectedCount
+            : 1;
+        if (slots.length !== expectedCount) {
           throw new CheckoutConflictError(
-            `${programRow.name} package changed: it now includes ${expectedCount} classes, but you picked ${slots.length}. Please remove it from your cart and re-select your dates.`,
+            `${programRow.name} package changed: it now includes ${expectedCount} ${expectedCount === 1 ? "class" : "classes"}, but you picked ${slots.length}. Please remove it from your cart and re-select your dates.`,
           );
         }
       }
       seriesItems.push({ item, programRow, slots });
     } else {
+      if (item.metadata) {
+        const groupMeta = parseCartMetadata(item.metadata);
+        if (
+          Boolean(groupMeta.packageId) ||
+          (Array.isArray(groupMeta.slots) && groupMeta.slots.length > 0)
+        ) {
+          throw new CheckoutConflictError(
+            `${programRow.name}'s format has changed. Please remove it from your cart and re-add it.`,
+          );
+        }
+      }
       if (!item.programSessionId) {
         throw new CheckoutConflictError(
           `${programRow.name} session is no longer available. Please remove it from your cart.`,
@@ -1624,29 +1749,39 @@ async function isWithinAvailabilityInTx(
     }
   }
 
-  // 2. SERIES REGISTRATIONS (lock each program_session row FOR UPDATE, verify ALL slots BEFORE inserting!)
-  if (seriesItems.length > 0) {
-    const uniqueSeriesSessionIds = Array.from(
-      new Set(seriesItems.map((s) => s.item.programSessionId!)),
-    ).sort();
-
-    const lockedSessions = new Map<
-      string,
-      typeof programSession.$inferSelect
-    >();
-    for (const sessId of uniqueSeriesSessionIds) {
-      const [sess] = await tx
-        .select()
-        .from(programSession)
-        .where(eq(programSession.id, sessId))
-        .for("update");
-      if (!sess || !sess.isActive) {
-        throw new CheckoutConflictError(
-          "A selected series session is no longer active.",
-        );
-      }
-      lockedSessions.set(sessId, sess);
+  // Lock ALL Series + Group program_session rows together in global ascending ID order
+  // so multi-session checkouts never AB-BA deadlock with GCal sync or admin edits.
+  const allNeededSessionIds = Array.from(
+    new Set([
+      ...seriesItems
+        .map((s) => s.item.programSessionId)
+        .filter((id): id is string => Boolean(id)),
+      ...groupItems
+        .map((g) => g.item.programSessionId)
+        .filter((id): id is string => Boolean(id)),
+    ]),
+  ).sort();
+  const lockedAllSessions = new Map<
+    string,
+    typeof programSession.$inferSelect
+  >();
+  for (const sessId of allNeededSessionIds) {
+    const [sess] = await tx
+      .select()
+      .from(programSession)
+      .where(eq(programSession.id, sessId))
+      .for("update");
+    if (!sess || !sess.isActive) {
+      throw new CheckoutConflictError(
+        "A selected program session is no longer active.",
+      );
     }
+    lockedAllSessions.set(sessId, sess);
+  }
+
+  // 2. SERIES REGISTRATIONS (all session rows already locked FOR UPDATE in canonical order)
+  if (seriesItems.length > 0) {
+    const lockedSessions = lockedAllSessions;
 
     // Re-read each Series program AFTER the session locks: an admin lowering
     // "seats per slot" locks these same session rows first, so this read sees the
@@ -1656,6 +1791,11 @@ async function isWithinAvailabilityInTx(
       const [freshProgram] = await tx.select().from(program).where(eq(program.id, programId)).limit(1);
       if (!freshProgram || !freshProgram.isActive) {
         throw new CheckoutConflictError("A selected series program is no longer available.");
+      }
+      if (freshProgram.schedulingType !== "series") {
+        throw new CheckoutConflictError(
+          `${freshProgram.name}'s scheduling format changed. Please return to your cart and try again.`,
+        );
       }
       freshSeriesPrograms.set(programId, freshProgram);
     }
@@ -1771,32 +1911,35 @@ async function isWithinAvailabilityInTx(
     }
   }
 
-  // 3. GROUP SESSION REGISTRATIONS (lock each program_session row FOR UPDATE)
+  // 3. GROUP SESSION REGISTRATIONS (all session rows already locked FOR UPDATE in canonical order)
   if (groupItems.length > 0) {
-    const groupSessionIds = Array.from(
-      new Set(
-        groupItems
-          .map((g) => g.item.programSessionId)
-          .filter((id): id is string => Boolean(id)),
-      ),
-    ).sort();
+    const lockedGroupSessions = lockedAllSessions;
 
-    const lockedGroupSessions = new Map<
-      string,
-      typeof programSession.$inferSelect
-    >();
-    for (const sessId of groupSessionIds) {
-      const [sess] = await tx
-        .select()
-        .from(programSession)
-        .where(eq(programSession.id, sessId))
-        .for("update");
-      if (!sess || !sess.isActive) {
+    // Re-read each Group program AFTER locking session rows to ensure it wasn't
+    // deactivated or switched to a Series program mid-checkout.
+    for (const programId of Array.from(
+      new Set(groupItems.map((g) => g.item.programId)),
+    ).sort()) {
+      const [freshProgram] = await tx
+        .select({
+          id: program.id,
+          name: program.name,
+          isActive: program.isActive,
+          schedulingType: program.schedulingType,
+        })
+        .from(program)
+        .where(eq(program.id, programId))
+        .limit(1);
+      if (!freshProgram || !freshProgram.isActive) {
         throw new CheckoutConflictError(
-          "A selected program session is no longer active.",
+          "A selected program is no longer available.",
         );
       }
-      lockedGroupSessions.set(sessId, sess);
+      if (freshProgram.schedulingType === "series") {
+        throw new CheckoutConflictError(
+          `${freshProgram.name}'s scheduling format changed. Please return to your cart and try again.`,
+        );
+      }
     }
 
     const demandBySession = new Map<
@@ -2083,8 +2226,13 @@ async function runPostCommitSideEffects(params: {
       if (recipients.length === 0) {
         recipients.push({ email: params.recipientEmail, firstName: "" });
       }
-      for (const r of recipients) {
-        await sendRegistrationConfirmationEmail({
+      for (let i = 0; i < recipients.length; i++) {
+        const r = recipients[i];
+        // Space emails past Resend's 2 req/s rate limit for multi-recipient orders
+        if (i > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 550));
+        }
+        const emailRes = await sendRegistrationConfirmationEmail({
           to: r.email,
           greetingName: r.firstName || undefined,
           items: emailItems,
@@ -2092,6 +2240,12 @@ async function runPostCommitSideEffects(params: {
           paymentId: params.paymentId,
           orderSummary: params.orderSummary,
         });
+        if (!emailRes.success) {
+          console.error(
+            `[Checkout Email] Failed to send confirmation email to ${r.email}:`,
+            emailRes.error,
+          );
+        }
       }
     } catch (emailErr) {
       console.error(

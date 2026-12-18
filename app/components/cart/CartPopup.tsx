@@ -122,7 +122,7 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
   return (
     <TooltipProvider delayDuration={300}>
       <AnimatePresence>
-        {isOpen && itemCount > 0 && (
+        {isOpen && items.length > 0 && (
           <motion.div
             initial={{ opacity: 0, y: 10, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -228,6 +228,11 @@ export function CartPopup({ isOpen, setIsOpen }: CartPopupProps) {
                         alt={item.program?.name || "Program"}
                         fill
                         quality={95}
+                        unoptimized={
+                          typeof programImage === "string"
+                            ? programImage.toLowerCase().endsWith(".gif")
+                            : programImage.src.toLowerCase().endsWith(".gif")
+                        }
                         className={
                           isContainImage
                             ? "object-contain p-0.5"

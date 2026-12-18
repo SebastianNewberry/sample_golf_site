@@ -67,7 +67,7 @@ export async function getPrivateInstructionSlots(
       }
       const spans: Array<{ date: Date; startTime: string; endTime: string }> = [];
       let cursor = new Date(`${startDay}T12:00:00Z`);
-      for (let i = 0; i < 31; i++) {
+      for (let i = 0; i < 366; i++) {
         const curDay = cursor.toISOString().split("T")[0];
         if (curDay > endDay) break;
         const isFirst = curDay === startDay;

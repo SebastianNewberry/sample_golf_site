@@ -23,7 +23,7 @@ export function getPurchaseBlockReason({
 }
 
 export interface BookableTimeSlot {
-  date: Date;
+  date: Date | string;
   startTime: string; // "HH:mm"
   endTime: string; // "HH:mm"
 }
@@ -191,4 +191,48 @@ export function countBookablePrivateSessions(
   }
 
   return totalBookable;
+}
+
+/**
+ * Computes the bookable private-instruction windows that can actually fulfill
+ * at least one configured pricing package (accounting for each package's
+ * `durationMinutes` and `sessionCount`). Returns `[]` when no packages are
+ * configured or when none of the configured packages have enough open slots.
+ */
+export function getBookablePrivateSchedule(
+  availableSlots: BookableTimeSlot[],
+  pricingOptions: Array<{ durationMinutes?: number; sessionCount?: number }>,
+  cartSlots: BookableTimeSlot[] = [],
+): Array<{ date: string; startTime: string; endTime: string }> {
+  if (availableSlots.length === 0 || pricingOptions.length === 0) {
+    return [];
+  }
+
+  const bookableDurations: number[] = [];
+  for (const pkg of pricingOptions) {
+    const rawDuration = Number(pkg.durationMinutes);
+    const durationMin =
+      Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 60;
+    const rawSessions = Number(pkg.sessionCount);
+    const requiredSessions =
+      Number.isFinite(rawSessions) && rawSessions > 0
+        ? Math.floor(rawSessions)
+        : 1;
+    if (
+      countBookablePrivateSessions(availableSlots, durationMin, cartSlots) >=
+      requiredSessions
+    ) {
+      bookableDurations.push(durationMin);
+    }
+  }
+
+  if (bookableDurations.length === 0) {
+    return [];
+  }
+
+  return getBookablePrivateWindows(
+    availableSlots,
+    Math.min(...bookableDurations),
+    cartSlots,
+  );
 }

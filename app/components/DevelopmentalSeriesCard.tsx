@@ -60,6 +60,11 @@ export function DevelopmentalSeriesCard({
               alt={programName || "Junior Developmental Series"}
               fill
               sizes="(max-width: 1024px) 100vw, 600px"
+              unoptimized={
+                (resolveProgramImage(imageUrl, programId) ||
+                  PROGRAM_IMAGES.juniorDevelopmentSeries) ===
+                PROGRAM_IMAGES.juniorDevelopmentSeries
+              }
               className={programCardImageClass}
             />
           </div>

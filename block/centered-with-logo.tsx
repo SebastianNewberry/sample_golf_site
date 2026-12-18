@@ -93,9 +93,15 @@ export default function CenteredWithLogo() {
         </div>
 
         <div className="mt-8 flex w-full flex-col items-center justify-between gap-4 sm:flex-row">
-          <p className="font-sans text-sm text-neutral-500">
-            &copy; {new Date().getFullYear()} Toski Golf Academy. All rights
-            reserved.
+          <p className="font-sans text-sm text-neutral-500 text-center sm:text-left">
+            &copy;{" "}
+            <span suppressHydrationWarning>
+              {new Intl.DateTimeFormat("en-US", {
+                year: "numeric",
+                timeZone: "America/New_York",
+              }).format(new Date())}
+            </span>{" "}
+            Toski Golf Academy. All rights reserved.
           </p>
           <div className="flex gap-4">
             <a

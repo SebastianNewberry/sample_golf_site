@@ -18,7 +18,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Loader2,
   ShoppingCart,
   Users,
   X,
@@ -601,14 +600,7 @@ export function SeriesCalendar({
                       footerBlockReason ? "pointer-events-none" : ""
                     }`}
                   >
-                    {isAddingToCart ? (
-                      <>
-                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin shrink-0" />
-                        Adding...
-                      </>
-                    ) : (
-                      "Add to Cart"
-                    )}
+                    Add to Cart
                   </button>
                 </DisabledActionTooltip>
                 <DisabledActionTooltip reason={footerBlockReason}>
@@ -621,14 +613,7 @@ export function SeriesCalendar({
                       footerBlockReason ? "pointer-events-none" : ""
                     }`}
                   >
-                    {isBuyNowLoading ? (
-                      <>
-                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin shrink-0" />
-                        Redirecting...
-                      </>
-                    ) : (
-                      "Buy Now"
-                    )}
+                    Buy Now
                   </button>
                 </DisabledActionTooltip>
               </div>

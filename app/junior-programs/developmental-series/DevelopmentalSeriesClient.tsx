@@ -42,6 +42,8 @@ import {
   normalizeDateString,
 } from "@/lib/session-schedule";
 import type { ProgramSession } from "@/lib/program-types";
+import type { PricingOption } from "@/lib/pricing-options";
+import type { ProgramDetail } from "@/lib/program-details";
 import { PROGRAM_IMAGES, resolveProgramImage } from "@/lib/program-images";
 import { ProgramPageTitle } from "@/app/components/ProgramPageTitle";
 import { ProgramSidebarHeader } from "@/app/components/ProgramSidebarHeader";
@@ -67,8 +69,8 @@ interface DevelopmentalSeriesClientProps {
     schedulingType: string;
     seriesCapacityPerSlot: number | null;
     features: string[] | null;
-    details: string | any[] | null;
-    pricingOptions: any[];
+    details: string | ProgramDetail[] | null;
+    pricingOptions: PricingOption[];
     imageUrl: string | null;
   };
   sessions: ProgramSession[];
@@ -97,10 +99,8 @@ export function DevelopmentalSeriesClient({
   const [showSuccess, setShowSuccess] = useState(false);
   const [isBuyNowLoading, setIsBuyNowLoading] = useState(false);
 
-  // Package selection state
+  // Package selection state (price & sessionCount derived live from pricingOptions)
   const [selectedPackageId, setSelectedPackageId] = useState<string>("");
-  const [selectedPrice, setSelectedPrice] = useState<number>(0);
-  const [selectedSessionCount, setSelectedSessionCount] = useState<number>(1);
   const [selectedSlots, setSelectedSlots] = useState<SeriesSlot[]>([]);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const bookingSectionRef = useRef<HTMLDivElement>(null);
@@ -218,6 +218,7 @@ export function DevelopmentalSeriesClient({
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
         suppressPruneNoticeRef.current = false;
+        submittingRef.current = false;
         setIsBuyNowLoading(false);
         setSelectedSlots([]);
         setIsCalendarOpen(false);
@@ -234,12 +235,49 @@ export function DevelopmentalSeriesClient({
   }, [isCalendarOpen, router]);
 
   // Parse pricing options (already parsed from server)
-  const pricingOptions = program.pricingOptions || [];
+  const pricingOptions = useMemo(
+    () => program.pricingOptions || [],
+    [program.pricingOptions],
+  );
+
+  const selectedPackage = useMemo(
+    () =>
+      pricingOptions.find(
+        (p: { id?: string }) => p.id === selectedPackageId,
+      ) ?? null,
+    [pricingOptions, selectedPackageId],
+  );
+  const selectedPrice = selectedPackage ? Number(selectedPackage.price) || 0 : 0;
+  const selectedSessionCount = selectedPackage
+    ? Number(selectedPackage.sessionCount) || 1
+    : 1;
+
+  // Reset selected slots if the selected package is removed or its sessionCount changes on refresh
+  const prevPackageSpecRef = useRef<string>("");
+  useEffect(() => {
+    if (selectedPackageId && !selectedPackage) {
+      setSelectedPackageId("");
+      setSelectedSlots([]);
+      setIsCalendarOpen(false);
+      setPrunedNotice(
+        "The selected package is no longer available. Please choose another package.",
+      );
+      prevPackageSpecRef.current = "";
+      return;
+    }
+    const nextSpec = selectedPackage
+      ? `${selectedPackageId}|${selectedSessionCount}`
+      : "";
+    if (prevPackageSpecRef.current && prevPackageSpecRef.current !== nextSpec) {
+      setSelectedSlots([]);
+    }
+    prevPackageSpecRef.current = nextSpec;
+  }, [selectedPackageId, selectedPackage, selectedSessionCount]);
 
   const stickyPriceLabel = useMemo(() => {
     if (selectedPrice > 0) return `$${selectedPrice}`;
     const prices = pricingOptions
-      .map((p: any) => Number(p.price))
+      .map((p: PricingOption) => Number(p.price))
       .filter((n: number) => Number.isFinite(n) && n > 0);
     if (prices.length > 0) return `From $${Math.min(...prices)}`;
     return "Series Packages";
@@ -424,13 +462,11 @@ export function DevelopmentalSeriesClient({
       });
   }, [items, program.id, activeSession]);
 
-  const handlePriceSelect = (pkg: any) => {
+  const handlePriceSelect = (pkg: PricingOption) => {
     if (successTimerRef.current) window.clearTimeout(successTimerRef.current);
     setShowSuccess(false);
     setPrunedNotice(null);
     setSelectedPackageId(pkg.id);
-    setSelectedPrice(Number(pkg.price));
-    setSelectedSessionCount(Number(pkg.sessionCount) || 1);
     setSelectedSlots([]); // Reset selection
   };
 
@@ -469,7 +505,7 @@ export function DevelopmentalSeriesClient({
       isAddingToCart ||
       isBuyNowLoading ||
       selectedSlots.length !== maxSlots ||
-      !selectedPackageId ||
+      !selectedPackage ||
       !activeSession
     ) {
       return;
@@ -477,7 +513,7 @@ export function DevelopmentalSeriesClient({
 
     submittingRef.current = true;
     const metadata = JSON.stringify({
-      packageId: selectedPackageId,
+      packageId: selectedPackage.id,
       slots: selectedSlots.map((s) => ({
         date: s.date,
         startTime: s.startTime,
@@ -529,7 +565,7 @@ export function DevelopmentalSeriesClient({
       isAddingToCart ||
       isBuyNowLoading ||
       selectedSlots.length !== maxSlots ||
-      !selectedPackageId ||
+      !selectedPackage ||
       !activeSession
     ) {
       return;
@@ -540,7 +576,7 @@ export function DevelopmentalSeriesClient({
 
     try {
       const metadata = JSON.stringify({
-        packageId: selectedPackageId,
+        packageId: selectedPackage.id,
         slots: selectedSlots.map((s) => ({
           date: s.date,
           startTime: s.startTime,
@@ -565,12 +601,7 @@ export function DevelopmentalSeriesClient({
 
       if (result.success) {
         setPrunedNotice(null);
-        setSelectedSlots([]);
-        await refreshCart();
-        setIsCalendarOpen(false);
-        setIsBuyNowLoading(false);
-        submittingRef.current = false;
-        suppressPruneNoticeRef.current = false;
+        await refreshCart({ force: true });
         router.push("/cart");
       } else {
         suppressPruneNoticeRef.current = false;
@@ -602,7 +633,20 @@ export function DevelopmentalSeriesClient({
     }).length;
   }, [availableSlots, slotCapacities]);
 
-  const noBookableSessions = bookableSlotsCount === 0;
+  const minPackageSessionCount = useMemo(() => {
+    if (pricingOptions.length === 0) return Infinity;
+    return Math.min(
+      ...pricingOptions.map((p: { sessionCount?: number | string }) => {
+        const n = Number(p.sessionCount);
+        return Number.isFinite(n) && n > 0 ? n : 1;
+      }),
+    );
+  }, [pricingOptions]);
+
+  const noBookableSessions =
+    pricingOptions.length === 0 ||
+    bookableSlotsCount === 0 ||
+    bookableSlotsCount < minPackageSessionCount;
 
   // Clean up success toast timer on unmount
   useEffect(() => {
@@ -619,8 +663,6 @@ export function DevelopmentalSeriesClient({
       (!isProgramActive || noBookableSessions || bookableSlotsCount < maxSlots)
     ) {
       setSelectedPackageId("");
-      setSelectedPrice(0);
-      setSelectedSessionCount(1);
       setSelectedSlots([]);
     }
   }, [
@@ -634,21 +676,24 @@ export function DevelopmentalSeriesClient({
 
   const getPackageBlockReason = (pkg: { sessionCount?: number | string }) => {
     if (!isProgramActive) return PROGRAM_NO_LONGER_AVAILABLE;
-    if (noBookableSessions) return NO_SESSIONS_AVAILABLE;
-    const needed = Number(pkg.sessionCount) || 1;
+    if (bookableSlotsCount === 0) return NO_SESSIONS_AVAILABLE;
+    const rawNeeded = Number(pkg.sessionCount);
+    const needed = Number.isFinite(rawNeeded) && rawNeeded > 0 ? rawNeeded : 1;
     if (bookableSlotsCount < needed) return NOT_ENOUGH_SESSIONS_AVAILABLE;
     return null;
   };
 
   const calendarBlockReason = !isProgramActive
     ? PROGRAM_NO_LONGER_AVAILABLE
-    : noBookableSessions
+    : pricingOptions.length === 0 || bookableSlotsCount === 0
       ? NO_SESSIONS_AVAILABLE
-      : !selectedPackageId
-        ? "Select a package above first"
-        : bookableSlotsCount < maxSlots
-          ? NOT_ENOUGH_SESSIONS_AVAILABLE
-          : null;
+      : bookableSlotsCount < minPackageSessionCount
+        ? NOT_ENOUGH_SESSIONS_AVAILABLE
+        : !selectedPackage
+          ? "Select a package above first"
+          : bookableSlotsCount < maxSlots
+            ? NOT_ENOUGH_SESSIONS_AVAILABLE
+            : null;
 
   return (
     <div className={programPageClientGrid}>
@@ -719,16 +764,23 @@ export function DevelopmentalSeriesClient({
             <SessionCalendar
               embedded
               hideSessionCount
-              schedule={availableSlots
-                .filter((s) => {
-                  const cap = slotCapacities[`${s.date}|${s.startTime}`];
-                  return !cap || cap.enrolled + (cap.inCart ?? 0) < cap.capacity;
-                })
-                .map((s) => ({
-                  date: s.date,
-                  startTime: s.startTime,
-                  endTime: s.endTime,
-                }))}
+              schedule={
+                noBookableSessions
+                  ? []
+                  : availableSlots
+                      .filter((s) => {
+                        const cap = slotCapacities[`${s.date}|${s.startTime}`];
+                        return (
+                          !cap ||
+                          cap.enrolled + (cap.inCart ?? 0) < cap.capacity
+                        );
+                      })
+                      .map((s) => ({
+                        date: s.date,
+                        startTime: s.startTime,
+                        endTime: s.endTime,
+                      }))
+              }
             />
           </SessionSchedulePanel>
       </div>
@@ -858,15 +910,18 @@ export function DevelopmentalSeriesClient({
                     data-program-reveal
                     className="grid grid-cols-2 md:grid-cols-3 gap-4"
                   >
-                    {pricingOptions.map((pkg: any) => {
+                    {pricingOptions.map((pkg: PricingOption) => {
                       const packageBlockReason = getPackageBlockReason(pkg);
                       const isUnavailable = Boolean(packageBlockReason);
                       const content = (
-                        <div
+                        <button
+                          type="button"
+                          disabled={isUnavailable}
+                          aria-pressed={!isUnavailable && selectedPackageId === pkg.id}
                           onClick={() => {
                             if (!isUnavailable) handlePriceSelect(pkg);
                           }}
-                          className={`p-4 rounded-xl border-2 transition-all flex flex-col items-center justify-center text-center gap-1 min-h-[8rem] select-none
+                          className={`w-full p-4 rounded-xl border-2 transition-all flex flex-col items-center justify-center text-center gap-1 min-h-[8rem] select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--golf-orange))]/60
                             ${isUnavailable ? "opacity-50 pointer-events-none bg-gray-50 border-gray-200" : "cursor-pointer"}
                             ${
                               !isUnavailable && selectedPackageId === pkg.id
@@ -881,11 +936,11 @@ export function DevelopmentalSeriesClient({
                             ${pkg.price}
                           </p>
                           <p className="text-xs text-gray-400">
-                            {pkg.sessionCount === 1
+                            {(Number(pkg.sessionCount) || 1) === 1
                               ? "Single Session"
-                              : `${pkg.sessionCount} Sessions`}
+                              : `${Number(pkg.sessionCount)} Sessions`}
                           </p>
-                        </div>
+                        </button>
                       );
 
                       return (
@@ -929,9 +984,11 @@ export function DevelopmentalSeriesClient({
                           : "Schedule your session(s)"}
                       </p>
                       <p className="text-xs text-gray-500 mt-1">
-                        {selectedPackageId
-                          ? "Pick your dates and add to cart or buy now inside the calendar"
-                          : "Select a package above first"}
+                        {calendarBlockReason
+                          ? calendarBlockReason
+                          : selectedPackage
+                            ? "Pick your dates and add to cart or buy now inside the calendar"
+                            : "Select a package above first"}
                       </p>
                     </div>
                     {selectedSlots.length >= maxSlots && (
@@ -1010,13 +1067,13 @@ export function DevelopmentalSeriesClient({
       </div>
 
       <MobileProgramStickyBar
-        targetRef={selectedPackageId ? scheduleSectionRef : bookingSectionRef}
+        targetRef={selectedPackage ? scheduleSectionRef : bookingSectionRef}
         priceLabel={stickyPriceLabel}
         sublabel="Junior Developmental Series"
         ctaLabel={
-          selectedPackageId ? "Select Session Dates" : "Select Package & Dates"
+          selectedPackage ? "Select Session Dates" : "Select Package & Dates"
         }
-        showBeforeScroll={Boolean(selectedPackageId)}
+        showBeforeScroll={Boolean(selectedPackage)}
         enabled={
           isProgramActive &&
           !noBookableSessions &&

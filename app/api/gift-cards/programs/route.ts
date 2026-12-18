@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getAllPrograms } from "@/db/queries/programs";
+import { parsePricingOptions } from "@/lib/pricing-options";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -13,15 +14,44 @@ export async function GET() {
   try {
     const programs = await getAllPrograms();
     const activePrograms = programs
-      .filter((p) => p.isActive)
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        type: p.type,
-        price: p.price,
-        description: p.description,
-        pricingOptions: p.pricingOptions,
-      }))
+      .flatMap((p) => {
+        if (!p.isActive) return [];
+        if (p.schedulingType === "session") {
+          const basePrice = parseFloat(p.price);
+          if (!Number.isFinite(basePrice) || basePrice <= 0) return [];
+          return [
+            {
+              id: p.id,
+              name: p.name,
+              type: p.type,
+              schedulingType: p.schedulingType,
+              duration: p.duration,
+              price: p.price,
+              description: p.description,
+              pricingOptions: null,
+            },
+          ];
+        }
+        const validOptions = parsePricingOptions(p.pricingOptions).filter(
+          (opt) => {
+            const optPrice = parseFloat(String(opt.price));
+            return Number.isFinite(optPrice) && optPrice > 0;
+          },
+        );
+        if (validOptions.length === 0) return [];
+        return [
+          {
+            id: p.id,
+            name: p.name,
+            type: p.type,
+            schedulingType: p.schedulingType,
+            duration: p.duration,
+            price: p.price,
+            description: p.description,
+            pricingOptions: validOptions,
+          },
+        ];
+      })
       .sort((a, b) => parseFloat(a.price) - parseFloat(b.price));
 
     return NextResponse.json(activePrograms);

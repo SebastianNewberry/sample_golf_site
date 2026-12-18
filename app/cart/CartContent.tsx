@@ -187,6 +187,7 @@ export default function CartContent() {
     taxInclusive,
     finalTotal,
     appliedPromo,
+    appliedGiftCards,
     giftCardAllocations,
     promoDiscountAmount,
     isLoading,
@@ -196,6 +197,9 @@ export default function CartContent() {
     clearCart,
     refreshCart,
     syncDiscounts,
+    cartPricingUpdatedNotice,
+    notifyCartPricingUpdated,
+    clearCartPricingUpdatedNotice,
   } = useCart();
   const { firstActiveHref } = useProgramVisibility();
   const adultBrowseHref = firstActiveHref("adult");
@@ -220,17 +224,28 @@ export default function CartContent() {
 
   const itemsRef = React.useRef(items);
   itemsRef.current = items;
+  const isMutatingRef = React.useRef(isMutating);
+  isMutatingRef.current = isMutating;
+  const validateSeqRef = React.useRef(0);
 
   const validateCart = React.useCallback(async () => {
     const currentItems = itemsRef.current;
-    if (currentItems.length === 0) return { valid: true };
+    if (currentItems.length === 0) return { valid: true, hadPriceUpdates: false };
+    const seq = ++validateSeqRef.current;
     setIsValidating(true);
     setValidationErrors({});
     setGeneralValidationError(null);
     try {
       const result = await validateCartAvailability(currentItems);
-      if (result.priceUpdates?.length || !result.valid) {
-        await refreshCart();
+      if (seq !== validateSeqRef.current) {
+        return { valid: false, hadPriceUpdates: false, stale: true };
+      }
+      const hadPriceUpdates = Boolean(result.priceUpdates?.length);
+      if (hadPriceUpdates || !result.valid) {
+        await refreshCart({ force: true });
+      }
+      if (seq !== validateSeqRef.current) {
+        return { valid: false, hadPriceUpdates: false, stale: true };
       }
       if (!result.valid) {
         if (result.errors && Object.keys(result.errors).length > 0) {
@@ -239,18 +254,26 @@ export default function CartContent() {
           setGeneralValidationError(result.error);
         }
         window.scrollTo({ top: 0, behavior: "smooth" });
+      } else if (hadPriceUpdates) {
+        notifyCartPricingUpdated();
+        window.scrollTo({ top: 0, behavior: "smooth" });
       }
-      return { valid: result.valid };
+      return { valid: result.valid, hadPriceUpdates };
     } catch (error) {
+      if (seq !== validateSeqRef.current) {
+        return { valid: false, hadPriceUpdates: false, stale: true };
+      }
       console.error("Validation error:", error);
       setGeneralValidationError(
         "Unable to verify cart availability right now. Please try again.",
       );
-      return { valid: false };
+      return { valid: false, hadPriceUpdates: false };
     } finally {
-      setIsValidating(false);
+      if (seq === validateSeqRef.current) {
+        setIsValidating(false);
+      }
     }
-  }, [refreshCart]);
+  }, [refreshCart, notifyCartPricingUpdated]);
 
   // Block checkout while any item in the cart is flagged unavailable (either via validateCart or live refreshCart)
   const hasBlockingItemErrors = items.some(
@@ -267,6 +290,30 @@ export default function CartContent() {
         .join("|"),
     [items],
   );
+  const itemsSignatureRef = React.useRef(itemsSignature);
+  itemsSignatureRef.current = itemsSignature;
+  const discountsSignature = React.useMemo(
+    () =>
+      JSON.stringify({
+        promo: appliedPromo
+          ? `${appliedPromo.discountId}:${appliedPromo.discountType}:${appliedPromo.discountValue}`
+          : null,
+        giftCards: appliedGiftCards.map(
+          (g) => `${g.discountId}:${g.discountValue}`,
+        ),
+      }),
+    [appliedPromo, appliedGiftCards],
+  );
+  const discountsSignatureRef = React.useRef(discountsSignature);
+  discountsSignatureRef.current = discountsSignature;
+
+  // Sync live prices, availability, promo codes, and gift cards when navigating
+  // client-side to /cart (just like CheckoutClient does on mount).
+  const refreshCartOnMountRef = React.useRef(refreshCart);
+  refreshCartOnMountRef.current = refreshCart;
+  useEffect(() => {
+    void refreshCartOnMountRef.current();
+  }, []);
 
   useEffect(() => {
     if (items.length === 0) {
@@ -296,13 +343,66 @@ export default function CartContent() {
   const handleProceedToCheckout = async () => {
     if (isProceedingToCheckout || isValidating || isMutating) return;
     setQuantityErrors({});
+    setGeneralValidationError(null);
+    clearCartPricingUpdatedNotice();
     setIsProceedingToCheckout(true);
+    const prevItemsSignature = itemsSignature;
+    const prevDiscountsSignature = discountsSignatureRef.current;
     try {
-      const [{ valid }] = await Promise.all([
-        validateCart(),
-        syncDiscounts(),
-      ]);
-      if (valid) {
+      // Refresh first so any cross-tab item, quantity, price, or discount changes
+      // settle cleanly before validateCart() runs (avoiding mid-flight stale aborts).
+      const refreshResult = await refreshCart({ force: true });
+      if (itemsRef.current.length === 0 || isMutatingRef.current) {
+        setIsProceedingToCheckout(false);
+        return;
+      }
+      if (refreshResult.itemsSignature === undefined) {
+        setGeneralValidationError(
+          "Unable to verify cart availability right now. Please try again.",
+        );
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        setIsProceedingToCheckout(false);
+        return;
+      }
+      const cartChangedInAnotherTab =
+        refreshResult.itemsSignature !== prevItemsSignature;
+      const discountsChangedDuringRefresh =
+        discountsSignatureRef.current !== prevDiscountsSignature;
+      if (
+        refreshResult.hadPriceUpdates ||
+        refreshResult.discountsChanged ||
+        discountsChangedDuringRefresh ||
+        cartChangedInAnotherTab
+      ) {
+        notifyCartPricingUpdated();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        setIsProceedingToCheckout(false);
+        return;
+      }
+
+      const validationResult = await validateCart();
+      if (
+        itemsRef.current.length === 0 ||
+        isMutatingRef.current ||
+        ("stale" in validationResult && validationResult.stale)
+      ) {
+        setIsProceedingToCheckout(false);
+        return;
+      }
+      if (
+        validationResult.valid &&
+        (validationResult.hadPriceUpdates ||
+          itemsSignatureRef.current !== prevItemsSignature ||
+          discountsSignatureRef.current !== prevDiscountsSignature)
+      ) {
+        // Show the red pricing-updated banner and stay on /cart so the customer
+        // reviews the newly synced total before clicking Proceed to Checkout again.
+        notifyCartPricingUpdated();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        setIsProceedingToCheckout(false);
+        return;
+      }
+      if (validationResult.valid) {
         router.push("/checkout");
         return;
       }
@@ -312,26 +412,22 @@ export default function CartContent() {
     }
   };
 
-  // Helper function to format session dates for display using Eastern Time
-  const formatSessionSchedule = (scheduleJson: unknown) => {
-    const schedule = parseSchedule(scheduleJson);
-    if (!schedule || schedule.length === 0) {
-      return null;
-    }
+  // Group dates by weekday + time and split non-consecutive weeks into separate runs
+  // (using integer UTC day numbers so DST transitions never break 7-day diffs).
+  const groupConsecutiveWeeklySlots = (
+    entries: Array<{ date: string; startTime: string; endTime: string }>,
+  ) => {
+    const groups: Record<
+      string,
+      { day: string; time: string; items: Array<{ date: Date; dayNum: number }> }
+    > = {};
 
-    // Sort by date
-    const sortedSchedule = [...schedule].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
-    );
-
-    // Helper to parse date string (YYYY-MM-DD) safely anchored at noon UTC
-    const parseDate = (dateString: string): Date => parseLocalDate(dateString);
-
-    // Group sessions by day of week and time range
-    const groups: Record<string, { day: string; time: string; dates: Date[] }> = {};
-
-    sortedSchedule.forEach((s) => {
-      const d = parseDate(s.date);
+    for (const s of entries) {
+      const d = parseLocalDate(s.date);
+      const dayNum = Math.floor(
+        Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) /
+          86_400_000,
+      );
       const weekday = d.toLocaleDateString("en-US", {
         weekday: "long",
         timeZone: "America/New_York",
@@ -340,37 +436,76 @@ export default function CartContent() {
       const key = `${weekday}-${timeRange}`;
 
       if (!groups[key]) {
-        groups[key] = { day: weekday, time: timeRange, dates: [] };
+        groups[key] = { day: weekday, time: timeRange, items: [] };
       }
-      groups[key].dates.push(d);
-    });
+      groups[key].items.push({ date: d, dayNum });
+    }
 
-    const sessionGroups = Object.values(groups).map((group) => {
-      group.dates.sort((a, b) => a.getTime() - b.getTime());
-      const firstDate = group.dates[0];
-      const lastDate = group.dates[group.dates.length - 1];
+    const formatDateShort = (d: Date) =>
+      d.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        timeZone: "America/New_York",
+      });
 
-      const formatDateShort = (d: Date) =>
-        d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
+    const formattedRuns: Array<{
+      dayLabel: string;
+      timeRange: string;
+      dateRange: string;
+      count: number;
+      firstTime: number;
+    }> = [];
 
-      const dateRangeStr =
-        group.dates.length > 1
-          ? `${formatDateShort(firstDate)} - ${formatDateShort(lastDate)}`
-          : formatDateShort(firstDate);
+    for (const group of Object.values(groups)) {
+      group.items.sort((a, b) => a.dayNum - b.dayNum);
+      const runs: Array<Array<{ date: Date; dayNum: number }>> = [];
+      for (const item of group.items) {
+        const lastRun = runs[runs.length - 1];
+        if (!lastRun) {
+          runs.push([item]);
+          continue;
+        }
+        const prev = lastRun[lastRun.length - 1];
+        if (item.dayNum === prev.dayNum) {
+          continue;
+        }
+        if (item.dayNum - prev.dayNum === 7) {
+          lastRun.push(item);
+        } else {
+          runs.push([item]);
+        }
+      }
 
-      const dayLabel = group.dates.length > 1 ? group.day + "s" : group.day;
+      for (const run of runs) {
+        const firstDate = run[0].date;
+        const lastDate = run[run.length - 1].date;
+        formattedRuns.push({
+          dayLabel: run.length > 1 ? `${group.day}s` : group.day,
+          timeRange: group.time,
+          dateRange:
+            run.length > 1
+              ? `${formatDateShort(firstDate)} - ${formatDateShort(lastDate)}`
+              : formatDateShort(firstDate),
+          count: run.length,
+          firstTime: firstDate.getTime(),
+        });
+      }
+    }
 
-      return {
-        dayLabel,
-        timeRange: group.time,
-        dateRange: dateRangeStr,
-        count: group.dates.length,
-      };
-    });
+    formattedRuns.sort((a, b) => a.firstTime - b.firstTime);
+    return formattedRuns.map(({ firstTime: _ft, ...rest }) => rest);
+  };
+
+  // Helper function to format session dates for display using Eastern Time
+  const formatSessionSchedule = (scheduleJson: unknown) => {
+    const schedule = parseSchedule(scheduleJson);
+    if (!schedule || schedule.length === 0) {
+      return null;
+    }
 
     return {
       sessionCount: schedule.length,
-      sessionGroups,
+      sessionGroups: groupConsecutiveWeeklySlots(schedule),
     };
   };
 
@@ -381,57 +516,15 @@ export default function CartContent() {
       const metadata = JSON.parse(metadataJson);
       if (!metadata.slots || !Array.isArray(metadata.slots)) return null;
 
-      // Parse and group dates from metadata slots
-      const groups: Record<string, { day: string; time: string; dates: Date[] }> = {};
-
-      metadata.slots.forEach((slot: { date: string; startTime: string; endTime: string }) => {
-        const date = parseLocalDate(slot.date);
-
-        const weekday = date.toLocaleDateString("en-US", {
-          weekday: "long",
-          timeZone: "America/New_York",
-        });
-        const timeRange = `${formatTime12h(slot.startTime)} - ${formatTime12h(slot.endTime)}`;
-        const key = `${weekday}-${timeRange}`;
-
-        if (!groups[key]) {
-          groups[key] = { day: weekday, time: timeRange, dates: [] };
-        }
-        groups[key].dates.push(date);
-      });
-
-      const formattedGroups = Object.values(groups).map((group) => {
-        group.dates.sort((a, b) => a.getTime() - b.getTime());
-        const firstDate = group.dates[0];
-        const lastDate = group.dates[group.dates.length - 1];
-
-        const formatDateShort = (d: Date) =>
-          d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
-
-        const dateRangeStr =
-          group.dates.length > 1
-            ? `${formatDateShort(firstDate)} - ${formatDateShort(lastDate)}`
-            : formatDateShort(firstDate);
-
-        const dayLabel = group.dates.length > 1 ? group.day + "s" : group.day;
-
-        return {
-          dayLabel,
-          timeRange: group.time,
-          dateRange: dateRangeStr,
-          count: group.dates.length,
-        };
-      });
-
       return {
         duration: metadata.duration,
         totalHours: metadata.totalHours,
         sessionCount: metadata.slots.length,
-        groups: formattedGroups,
+        groups: groupConsecutiveWeeklySlots(metadata.slots),
         isOnCourse: metadata.isOnCourse,
         coachesCount: metadata.coachesCount,
       };
-    } catch (e) {
+    } catch {
       return null;
     }
   };
@@ -496,8 +589,13 @@ export default function CartContent() {
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={isProceedingToCheckout || isMutating}
                 className="text-gray-500 enabled:hover:text-red-600 enabled:hover:bg-red-50 text-xs sm:text-sm cursor-pointer px-2 sm:px-3"
-                onClick={() => clearCart()}
+                onClick={() => {
+                  validateSeqRef.current += 1;
+                  setIsValidating(false);
+                  clearCart();
+                }}
                 type="button"
               >
                 <Trash2 className="w-4 h-4 mr-1.5" />
@@ -505,10 +603,13 @@ export default function CartContent() {
               </Button>
             </div>
 
-            {generalValidationError && (
+            {(generalValidationError || cartPricingUpdatedNotice) && (
               <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <p>{generalValidationError}</p>
+                <p>
+                  {generalValidationError ||
+                    "Your cart pricing or applied discounts were updated. Please review your order before proceeding to checkout."}
+                </p>
               </div>
             )}
 
@@ -585,7 +686,6 @@ export default function CartContent() {
 
                     const hasError =
                       validationErrors[item.id] ||
-                      quantityErrors[item.id] ||
                       hasInsufficientQuantity ||
                       isSoldOut;
 
@@ -622,6 +722,11 @@ export default function CartContent() {
                                   alt={item.program?.name || "Program"}
                                   fill
                                   quality={95}
+                                  unoptimized={
+                                    typeof programImage === "string"
+                                      ? programImage.toLowerCase().endsWith(".gif")
+                                      : programImage.src.toLowerCase().endsWith(".gif")
+                                  }
                                   className={
                                     isContainImage
                                       ? "object-contain p-1"
@@ -781,7 +886,12 @@ export default function CartContent() {
                                       )
                                     ) : (
                                       <button
+                                        type="button"
+                                        disabled={isProceedingToCheckout}
                                         onClick={async () => {
+                                          if (isProceedingToCheckout) return;
+                                          validateSeqRef.current += 1;
+                                          setIsValidating(false);
                                           setValidationErrors((prev) => {
                                             if (!prev[item.id]) return prev;
                                             const next = { ...prev };
@@ -795,12 +905,18 @@ export default function CartContent() {
                                             return next;
                                           });
                                           setGeneralValidationError(null);
-                                          await updateQuantity(
+                                          const res = await updateQuantity(
                                             item.id,
                                             item.quantity - 1,
                                           );
+                                          if (!res.success && res.error) {
+                                            setQuantityErrors((prev) => ({
+                                              ...prev,
+                                              [item.id]: res.error!,
+                                            }));
+                                          }
                                         }}
-                                        className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-300 enabled:hover:bg-gray-100 cursor-pointer"
+                                        className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-300 enabled:hover:bg-gray-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                         aria-label="Decrease quantity"
                                       >
                                         <Minus size={14} />
@@ -873,8 +989,10 @@ export default function CartContent() {
 
                                     return (
                                       <button
+                                        type="button"
+                                        disabled={isProceedingToCheckout}
                                         onClick={async () => {
-                                          if (isFixedPrivatePackage) return;
+                                          if (isProceedingToCheckout || isFixedPrivatePackage) return;
                                           if (
                                             typeof item.availability
                                               ?.maxQuantity === "number" &&
@@ -904,6 +1022,8 @@ export default function CartContent() {
                                             item.quantity + 1 > playerLimits.max
                                           )
                                             return;
+                                          validateSeqRef.current += 1;
+                                          setIsValidating(false);
                                           const res = await updateQuantity(
                                             item.id,
                                             item.quantity + 1,
@@ -929,7 +1049,7 @@ export default function CartContent() {
                                             setGeneralValidationError(null);
                                           }
                                         }}
-                                        className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-300 enabled:hover:bg-gray-100 cursor-pointer"
+                                        className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition-colors shrink-0 border-gray-300 enabled:hover:bg-gray-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                         aria-label="Increase quantity"
                                       >
                                         <Plus size={14} />
@@ -951,7 +1071,11 @@ export default function CartContent() {
                                     )}
                                     <button
                                       type="button"
+                                      disabled={isProceedingToCheckout}
                                       onClick={() => {
+                                        if (isProceedingToCheckout) return;
+                                        validateSeqRef.current += 1;
+                                        setIsValidating(false);
                                         setValidationErrors((prev) => {
                                           if (!prev[item.id]) return prev;
                                           const next = { ...prev };
@@ -967,7 +1091,7 @@ export default function CartContent() {
                                         setGeneralValidationError(null);
                                         removeItem(item.id);
                                       }}
-                                      className="text-xs text-gray-500 underline underline-offset-2 hover:text-red-600 transition-colors cursor-pointer py-1.5 px-1.5 -my-1 -mr-1.5"
+                                      className="text-xs text-gray-500 underline underline-offset-2 enabled:hover:text-red-600 transition-colors cursor-pointer py-1.5 px-1.5 -my-1 -mr-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                       Remove
                                     </button>
@@ -977,7 +1101,6 @@ export default function CartContent() {
                             </div>
                           </div>
                           {(validationErrors[item.id] ||
-                            quantityErrors[item.id] ||
                             hasInsufficientQuantity ||
                             isSoldOut) && (
                             <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-md flex items-start gap-2.5 text-red-700 animate-in fade-in slide-in-from-top-2">
@@ -988,15 +1111,48 @@ export default function CartContent() {
                                 </p>
                                 <p className="text-xs sm:text-sm mt-0.5">
                                   {validationErrors[item.id] ||
-                                    quantityErrors[item.id] ||
                                     item.availability?.error ||
                                     (isSoldOut
-                                      ? "This item is sold out or unavailable."
-                                      : `Only ${maxQuantity} spot${maxQuantity === 1 ? "" : "s"} available.`)}
+                                      ? "This session is sold out."
+                                      : `Only ${maxQuantity} ${maxQuantity === 1 ? "spot is" : "spots are"} available.`)}
                                 </p>
                               </div>
                             </div>
                           )}
+                          {!(
+                            validationErrors[item.id] ||
+                            hasInsufficientQuantity ||
+                            isSoldOut
+                          ) &&
+                            quantityErrors[item.id] && (
+                              <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-md flex items-start justify-between gap-2.5 text-amber-800 animate-in fade-in slide-in-from-top-2">
+                                <div className="flex items-start gap-2.5">
+                                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                                  <div>
+                                    <p className="font-bold text-xs sm:text-sm">
+                                      Quantity Limit
+                                    </p>
+                                    <p className="text-xs sm:text-sm mt-0.5">
+                                      {quantityErrors[item.id]}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss notice"
+                                  onClick={() =>
+                                    setQuantityErrors((prev) => {
+                                      const next = { ...prev };
+                                      delete next[item.id];
+                                      return next;
+                                    })
+                                  }
+                                  className="text-xs font-medium text-amber-700 hover:text-amber-900 shrink-0 cursor-pointer px-1"
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                            )}
                         </div>
                       </React.Fragment>
                     );
@@ -1072,7 +1228,7 @@ export default function CartContent() {
                   </h2>
 
                   <div className="space-y-4 mb-8">
-                    <DiscountSection />
+                    <DiscountSection disabled={isProceedingToCheckout} />
                     
                     <div className="space-y-2 pt-2">
                       <div className="flex justify-between text-sm text-gray-600">
@@ -1173,7 +1329,7 @@ export default function CartContent() {
           <div className="max-h-[55svh] overflow-y-auto">
           <div className="border-b border-gray-100 bg-gray-50/70">
             <div className="mx-auto w-full px-4 sm:w-[92%] sm:px-0 max-w-6xl py-2">
-              <DiscountSection />
+              <DiscountSection disabled={isProceedingToCheckout} />
             </div>
           </div>
 

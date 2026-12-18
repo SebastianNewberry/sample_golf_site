@@ -5,6 +5,7 @@ import { DevelopmentalSeriesCard } from "@/app/components/DevelopmentalSeriesCar
 import { JuniorProgramPageWrapper } from "@/app/components/JuniorProgramPageWrapper";
 import { ProgramFeaturesAndDetails } from "@/app/components/ProgramFeaturesAndDetails";
 import type { ProgramSession } from "@/lib/program-types";
+import type { ProgramDetail } from "@/lib/program-details";
 
 interface DevelopmentalSeriesPageWrapperProps {
   programId: string;
@@ -15,7 +16,7 @@ interface DevelopmentalSeriesPageWrapperProps {
   imageUrl?: string | null;
   sessions: ProgramSession[];
   features: string[] | null;
-  details: string | unknown[] | null;
+  details: string | ProgramDetail[] | null;
   initialSessionId?: string;
 }
 

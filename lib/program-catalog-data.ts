@@ -1,4 +1,5 @@
 import type { Program } from "@/db/schema";
+import type { PricingOption } from "@/lib/pricing-options";
 import type { ProgramSession } from "@/lib/program-types";
 
 export type ProgramCatalogSession = ProgramSession & {
@@ -19,5 +20,5 @@ export type ProgramCatalogRecord = {
   program: Program;
   sessions: ProgramCatalogSession[];
   slotEnrollment: Record<string, ProgramCatalogSlotEnrollment[]>;
-  pricingOptions: unknown[];
+  pricingOptions: PricingOption[];
 };

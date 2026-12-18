@@ -5,11 +5,13 @@ import { JuniorProgramPageWrapper } from "@/app/components/JuniorProgramPageWrap
 import { ProgramFeaturesAndDetails } from "@/app/components/ProgramFeaturesAndDetails";
 import { programPageClientGrid } from "@/app/components/program-page-layout";
 import { parseSchedule } from "@/lib/session-schedule";
+import type { StaticImageData } from "next/image";
 import type { ProgramSession } from "@/lib/program-types";
+import type { ProgramDetail } from "@/lib/program-details";
 
 interface BeginnerSeriesPageClientProps {
   imageUrl?: string | undefined;
-  defaultImage: any;
+  defaultImage: StaticImageData | string;
   title: string;
   description: string;
   programId: string;
@@ -18,7 +20,7 @@ interface BeginnerSeriesPageClientProps {
   sessions: ProgramSession[];
   currentPage?: string;
   features: string[] | null;
-  details: string | any[] | null;
+  details: string | ProgramDetail[] | null;
   initialSessionId?: string;
 }
 

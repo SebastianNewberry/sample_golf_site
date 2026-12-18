@@ -75,11 +75,17 @@ export function getSessionStartDateTime(
 
   if (!fallbackStartDate) return null;
   if (fallbackStartDate instanceof Date) {
-    return Number.isNaN(fallbackStartDate.getTime()) ? null : fallbackStartDate;
+    if (Number.isNaN(fallbackStartDate.getTime())) return null;
+    const iso = fallbackStartDate.toISOString();
+    if (iso.endsWith("T00:00:00.000Z")) {
+      return fromZonedTime(`${iso.slice(0, 10)} 00:00`, "America/New_York");
+    }
+    return fallbackStartDate;
   }
   const str = String(fallbackStartDate).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    return fromZonedTime(`${str} 00:00`, "America/New_York");
+  const dateOnlyMatch = str.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.0+)?Z)?$/);
+  if (dateOnlyMatch) {
+    return fromZonedTime(`${dateOnlyMatch[1]} 00:00`, "America/New_York");
   }
   const parsed = new Date(str);
   return Number.isNaN(parsed.getTime()) ? null : parsed;

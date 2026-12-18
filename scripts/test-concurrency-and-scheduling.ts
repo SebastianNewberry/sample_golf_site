@@ -71,9 +71,9 @@ async function main() {
     assert.equal(normalizeDateString("2027-06-15"), "2027-06-15");
     assert.equal(normalizeDateString("2027-06-15T00:00:00.000Z"), "2027-06-15");
     const parsed = parseLocalDate("2027-06-15T00:00:00.000Z");
-    assert.equal(parsed.getFullYear(), 2027);
-    assert.equal(parsed.getMonth(), 5); // June (0-indexed)
-    assert.equal(parsed.getDate(), 15);
+    assert.equal(parsed.getUTCFullYear(), 2027);
+    assert.equal(parsed.getUTCMonth(), 5); // June (0-indexed)
+    assert.equal(parsed.getUTCDate(), 15);
   });
 
   await runTest("hasSessionStarted distinguishes future vs past scheduled and legacy sessions", () => {

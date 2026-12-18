@@ -93,7 +93,8 @@ export function ProgramCard({
               alt={alt}
               width={1200}
               height={960}
-              sizes="(max-width: 1024px) 100vw, 600px"
+              quality={95}
+              sizes="(max-width: 1024px) 100vw, 1200px"
               className={`h-full w-full ${imageFitClass} ${imageClassName || ""}`}
               priority
             />

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCart } from "@/app/components/cart/CartContext";
@@ -21,6 +22,10 @@ interface AddToCartButtonProps {
   disabled?: boolean;
   /** Optional callback when added; when provided, suppresses inline confirmation so parent can place it below a button grid. */
   onAdded?: () => void;
+  /** Optional shared synchronous lock across sibling Add to Cart / Buy Now buttons. */
+  sharedLockRef?: React.MutableRefObject<boolean>;
+  onBusyChange?: (busy: boolean) => void;
+  onAvailabilityRefresh?: () => void;
 }
 
 export function AddToCartButton({
@@ -35,11 +40,16 @@ export function AddToCartButton({
   disabled = false,
   quantity = 1,
   onAdded,
+  sharedLockRef,
+  onBusyChange,
+  onAvailabilityRefresh,
 }: AddToCartButtonProps) {
   const { addItem, items, isAddingToCart } = useCart();
+  const router = useRouter();
   const [isAdding, setIsAdding] = useState(false);
   const [showAdded, setShowAdded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
   const successTimer = useRef<number | null>(null);
   const errorTimer = useRef<number | null>(null);
 
@@ -57,7 +67,18 @@ export function AddToCartButton({
   };
 
   const handleAddToCart = async () => {
-    if (disabled || isAdding || isAddingToCart) return;
+    if (
+      disabled ||
+      isAdding ||
+      isAddingToCart ||
+      submittingRef.current ||
+      sharedLockRef?.current
+    ) {
+      return;
+    }
+    submittingRef.current = true;
+    if (sharedLockRef) sharedLockRef.current = true;
+    onBusyChange?.(true);
     setError(null);
     setShowAdded(false);
     setIsAdding(true);
@@ -88,6 +109,8 @@ export function AddToCartButton({
                 ? "No more spots available"
                 : `Only ${maxCanAdd} ${maxCanAdd === 1 ? "spot is" : "spots are"} available`,
           );
+          onAvailabilityRefresh?.();
+          router.refresh();
           return;
         }
       }
@@ -113,11 +136,16 @@ export function AddToCartButton({
         }
       } else {
         showError(result.error || "Failed to add");
+        onAvailabilityRefresh?.();
+        router.refresh();
       }
     } catch (err) {
       console.error("Error adding to cart:", err);
       showError("Unable to add to cart right now. Please try again.");
     } finally {
+      submittingRef.current = false;
+      if (sharedLockRef) sharedLockRef.current = false;
+      onBusyChange?.(false);
       setIsAdding(false);
     }
   };

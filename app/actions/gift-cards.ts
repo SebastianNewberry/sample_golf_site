@@ -1,5 +1,6 @@
 "use server";
 
+import crypto from "crypto";
 import { z } from "zod";
 import stripe from "@/lib/stripe";
 import {
@@ -150,16 +151,26 @@ export async function purchaseGiftCard(data: {
 }
 
 /**
- * Verify a gift card purchase after a redirect-based Stripe payment method returns.
+ * Verify a gift card purchase after a redirect-based Stripe payment method returns
+ * or while polling activation status. Requires the matching payment_intent_client_secret
+ * so knowing a non-secret PaymentIntent ID alone cannot leak live redeemable codes.
  */
-export async function verifyGiftCardPurchase(paymentIntentId: string): Promise<{
+export async function verifyGiftCardPurchase(
+  paymentIntentId: string,
+  paymentIntentClientSecret: string,
+): Promise<{
   status: "succeeded" | "processing" | "failed";
   activated?: boolean;
   code?: string;
   amount?: number;
   error?: string;
 }> {
-  if (!paymentIntentId || !paymentIntentId.startsWith("pi_")) {
+  if (
+    !paymentIntentId ||
+    !paymentIntentId.startsWith("pi_") ||
+    !paymentIntentClientSecret ||
+    typeof paymentIntentClientSecret !== "string"
+  ) {
     return { status: "failed", error: "Invalid payment reference." };
   }
 
@@ -167,6 +178,19 @@ export async function verifyGiftCardPurchase(paymentIntentId: string): Promise<{
     const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
     if (paymentIntent.metadata?.type !== "gift_card_purchase") {
       return { status: "failed", error: "Payment reference is not a gift card purchase." };
+    }
+
+    const expectedSecret = paymentIntent.client_secret;
+    if (!expectedSecret) {
+      return { status: "failed", error: "Unable to verify payment reference." };
+    }
+    const providedBuf = Buffer.from(paymentIntentClientSecret, "utf8");
+    const expectedBuf = Buffer.from(expectedSecret, "utf8");
+    if (
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      return { status: "failed", error: "Invalid payment verification token." };
     }
 
     const card = await getGiftCardByPaymentIntentId(paymentIntentId);
@@ -341,7 +365,10 @@ export async function refreshAppliedDiscounts(params: {
               discountValue: parsedVal,
             };
           })
-          .catch(() => ({ id: promoId, valid: false }))
+          .catch((err) => {
+            console.error("Transient error refreshing promo code:", err);
+            return undefined;
+          })
       : Promise.resolve(undefined),
     Promise.all(
       giftCardIds.map((id) =>
@@ -361,13 +388,18 @@ export async function refreshAppliedDiscounts(params: {
               liveBalance: Math.round(liveBalance * 100) / 100,
             };
           })
-          .catch(() => ({ id, valid: false, liveBalance: 0 })),
+          .catch((err) => {
+            console.error("Transient error refreshing gift card:", err);
+            return null;
+          }),
       ),
     ),
   ]);
 
   return {
     ...(promoResult ? { promo: promoResult } : {}),
-    giftCards: giftCardResults,
+    giftCards: giftCardResults.filter(
+      (g): g is NonNullable<typeof g> => g !== null,
+    ),
   };
 }

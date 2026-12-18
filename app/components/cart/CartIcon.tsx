@@ -15,7 +15,7 @@ interface CartIconProps {
 }
 
 export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
-  const { itemCount, isLoading, cartAnimationTrigger } = useCart();
+  const { badgeCount, cartAnimationTrigger } = useCart();
   const [isHovered, setIsHovered] = useState(false);
   const [isMobileTapped, setIsMobileTapped] = useState(false);
   const [autoShow, setAutoShow] = useState(false);
@@ -130,7 +130,7 @@ export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
     return () => {
       window.removeEventListener("resize", updatePopupPosition);
     };
-  }, [isOpen, itemCount, updatePopupPosition]);
+  }, [isOpen, badgeCount, updatePopupPosition]);
 
   return (
     <div
@@ -144,7 +144,7 @@ export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
         onClick={onNavigate}
         className="relative z-10 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-gray-300"
         aria-label={
-          itemCount > 0 ? `Shopping cart (${itemCount})` : "Shopping cart"
+          badgeCount > 0 ? `Shopping cart (${badgeCount})` : "Shopping cart"
         }
       >
         <motion.div
@@ -162,9 +162,9 @@ export function CartIcon({ disablePopup = false, onNavigate }: CartIconProps) {
         >
           <ShoppingCart size={20} className="text-gray-800" />
         </motion.div>
-        {!isLoading && itemCount > 0 && (
+        {badgeCount > 0 && (
           <span className="absolute -top-1 -right-1 bg-orange-500 text-white text-xs font-bold rounded-full min-w-[20px] h-5 flex items-center justify-center px-1">
-            {itemCount > 99 ? "99+" : itemCount}
+            {badgeCount > 99 ? "99+" : badgeCount}
           </span>
         )}
       </Link>

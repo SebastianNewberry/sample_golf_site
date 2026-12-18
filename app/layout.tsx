@@ -7,6 +7,7 @@ import { ProgramVisibilityProvider } from "./components/ProgramVisibilityContext
 import Footer from "./components/Footer";
 import logo from "@/public/logo.webp";
 import { getProgramVisibility } from "@/db/queries/programs";
+import { getCartCount } from "@/app/actions/cart";
 import { isSalesTaxInclusive } from "@/lib/tax";
 
 const montserrat = Montserrat({
@@ -47,13 +48,19 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const programs = await getProgramVisibility();
+  const [programs, cartCountResult] = await Promise.all([
+    getProgramVisibility(),
+    getCartCount(),
+  ]);
   const taxInclusive = isSalesTaxInclusive();
 
   return (
     <html lang="en" className={`${montserrat.variable} ${playfair.variable}`}>
       <body className="antialiased flex flex-col min-h-screen font-sans">
-        <CartProvider taxInclusive={taxInclusive}>
+        <CartProvider
+          taxInclusive={taxInclusive}
+          initialItemCount={cartCountResult.count}
+        >
           <ProgramVisibilityProvider programs={programs}>
             <Navigation />
             <div className="flex-grow">{children}</div>

@@ -250,6 +250,9 @@ export function ProgramPurchaseSection({
   const { isIdActive } = useProgramVisibility();
   const isProgramActive = isIdActive(programId);
   const purchaseSectionRef = useRef<HTMLDivElement>(null);
+  const actionLockRef = useRef(false);
+  const [isActionBusy, setIsActionBusy] = useState(false);
+  const [backgroundRefreshKey, setBackgroundRefreshKey] = useState(0);
 
   const selectedSessionMeta = sessions.find((s) => s.id === selectedSession);
   const selectedSessionUnavailable = selectedSessionMeta
@@ -260,6 +263,34 @@ export function ProgramPurchaseSection({
     typeof selectedSessionMeta?.spotsRemaining === "number"
       ? Math.max(0, selectedSessionMeta.spotsRemaining)
       : null;
+
+  // Keep live availabilityState in sync whenever SSR metadata refreshes for the
+  // SAME selected session (e.g., after router.refresh() on a failed add-to-cart),
+  // without firing a duplicate foreground check when the user switches sessions.
+  const prevSsrMetaRef = useRef<{
+    sessionId: string;
+    unavailable: boolean;
+    spots: number | null;
+  } | null>(null);
+  useEffect(() => {
+    const prev = prevSsrMetaRef.current;
+    if (
+      prev !== null &&
+      prev.sessionId === selectedSession &&
+      (prev.unavailable !== selectedSessionUnavailable ||
+        prev.spots !== ssrSpotsRemaining)
+    ) {
+      setAvailabilityState((cur) =>
+        cur?.sessionId === selectedSession ? null : cur,
+      );
+      setBackgroundRefreshKey((k) => k + 1);
+    }
+    prevSsrMetaRef.current = {
+      sessionId: selectedSession,
+      unavailable: selectedSessionUnavailable,
+      spots: ssrSpotsRemaining,
+    };
+  }, [selectedSession, selectedSessionUnavailable, ssrSpotsRemaining]);
 
   // Prefer live-checked availability for this session; fall back to SSR spotsRemaining
   // while the initial background check resolves so the UI never flickers.
@@ -363,7 +394,7 @@ export function ProgramPurchaseSection({
       window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [selectedSession, availabilityRetryKey]);
+  }, [selectedSession, availabilityRetryKey, backgroundRefreshKey]);
 
   const hasSessions = sessions.length > 0;
   const allSessionsUnavailable = !hasSessions || sessions.every((s) => isSessionUnavailable(s));
@@ -537,11 +568,14 @@ export function ProgramPurchaseSection({
             price={programPrice}
             quantity={quantity}
             onAdded={handleAddedToCart}
-            className={`${getAddToCartButtonClass(isDisabled)} ${
+            sharedLockRef={actionLockRef}
+            onBusyChange={setIsActionBusy}
+            onAvailabilityRefresh={() => setBackgroundRefreshKey((k) => k + 1)}
+            className={`${getAddToCartButtonClass(isDisabled || isActionBusy)} ${
               purchaseBlockReason ? "pointer-events-none" : ""
             }`}
             size="sm"
-            disabled={isDisabled}
+            disabled={isDisabled || isActionBusy}
           >
             Add to Cart
           </AddToCartButton>
@@ -554,11 +588,14 @@ export function ProgramPurchaseSection({
             registrationType={registrationType}
             price={programPrice}
             quantity={quantity}
-            className={`${getBuyNowButtonClass(isDisabled)} ${
+            sharedLockRef={actionLockRef}
+            onBusyChange={setIsActionBusy}
+            onAvailabilityRefresh={() => setBackgroundRefreshKey((k) => k + 1)}
+            className={`${getBuyNowButtonClass(isDisabled || isActionBusy)} ${
               purchaseBlockReason ? "pointer-events-none" : ""
             }`}
             size="sm"
-            disabled={isDisabled}
+            disabled={isDisabled || isActionBusy}
           >
             Buy Now
           </BuyNowButton>

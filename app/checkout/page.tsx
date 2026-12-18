@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { getCart } from "@/app/actions/cart";
+import { getCartCount } from "@/app/actions/cart";
 import { CheckoutClient } from "./CheckoutClient";
 import React, { Suspense } from "react";
 
@@ -11,11 +11,12 @@ export default async function CheckoutPage({
   const params = await searchParams;
   const isSuccess = params.success === "true";
 
-  // Get cart server-side
-  const cart = await getCart();
+  // Read-only count check so SSR never mutates DB prices and swallows priceUpdates
+  // before CheckoutClient mounts and shows the red pricing-updated banner.
+  const cartCount = await getCartCount();
 
   // If cart is empty and not on success page, redirect to cart
-  if (cart.itemCount === 0 && !isSuccess) {
+  if (cartCount.count === 0 && !isSuccess) {
     redirect("/cart");
   }
 

@@ -4,11 +4,13 @@ import { GetGolfReadyLevel1Client } from "./GetGolfReadyLevel1Client";
 import { AdultProgramPageWrapper } from "@/app/components/AdultProgramPageWrapper";
 import { ProgramFeaturesAndDetails } from "@/app/components/ProgramFeaturesAndDetails";
 import { parseSchedule } from "@/lib/session-schedule";
+import type { StaticImageData } from "next/image";
 import type { ProgramSession } from "@/lib/program-types";
+import type { ProgramDetail } from "@/lib/program-details";
 
 interface GetGolfReadyLevel1PageClientProps {
   imageUrl?: string | undefined;
-  defaultImage: any;
+  defaultImage: StaticImageData | string;
   title: string;
   description: string;
   programId: string;
@@ -17,7 +19,7 @@ interface GetGolfReadyLevel1PageClientProps {
   sessions: ProgramSession[];
   currentPage?: string;
   features: string[] | null;
-  details: string | any[] | null;
+  details: string | ProgramDetail[] | null;
   initialSessionId?: string;
 }
 

@@ -8,7 +8,7 @@ import {
   DialogContent,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Calendar as CalendarIcon, Check, CheckCircle2, Clock, Loader2, ShoppingCart, X } from "lucide-react";
+import { Calendar as CalendarIcon, Check, CheckCircle2, Clock, ShoppingCart, X } from "lucide-react";
 import {
   Accordion,
   AccordionContent,
@@ -977,14 +977,7 @@ export function PrivateInstructionCalendar({
                       footerBlockReason ? "pointer-events-none" : ""
                     }`}
                   >
-                    {isAddingToCart ? (
-                      <>
-                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin shrink-0" />
-                        Adding...
-                      </>
-                    ) : (
-                      "Add to Cart"
-                    )}
+                    Add to Cart
                   </button>
                 </DisabledActionTooltip>
                 <DisabledActionTooltip reason={footerBlockReason}>
@@ -997,14 +990,7 @@ export function PrivateInstructionCalendar({
                       footerBlockReason ? "pointer-events-none" : ""
                     }`}
                   >
-                    {isBuyNowLoading ? (
-                      <>
-                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin shrink-0" />
-                        Redirecting...
-                      </>
-                    ) : (
-                      "Buy Now"
-                    )}
+                    Buy Now
                   </button>
                 </DisabledActionTooltip>
               </div>

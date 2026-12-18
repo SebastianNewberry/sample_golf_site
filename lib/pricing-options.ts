@@ -19,6 +19,10 @@ export interface CartItemLineInput {
   quantity: number;
   priceAtAdd: string;
   metadata?: string | null;
+  program?: {
+    schedulingType?: string | null;
+    pricingOptions?: unknown;
+  } | null;
 }
 
 export function parsePricingOptions(pricingOptions: unknown): PricingOption[] {
@@ -59,6 +63,8 @@ export function cartItemLineTotal(item: CartItemLineInput): number {
   const packagePrice = Number(meta.packagePrice);
   const packagePlayers = Number(meta.playersCount);
   if (
+    item.program?.schedulingType !== "series" &&
+    item.program?.schedulingType !== "session" &&
     Number.isFinite(packagePrice) &&
     packagePrice > 0 &&
     packagePlayers > 0 &&
@@ -115,6 +121,12 @@ export function findOnCoursePackageForPlayers(
   const family = onCourseFamily(options, current);
   if (family.length === 0) return null;
 
+  // Preserve the user's chosen coach tier whenever the player count already matches
+  if (Number(current.playersCount) === playerCount) {
+    const exactCurrent = family.find((option) => option.id === current.id);
+    if (exactCurrent) return exactCurrent;
+  }
+
   const byCoaches = new Map<number, PricingOption[]>();
   for (const option of family) {
     const coaches = Number(option.coachesCount) || 1;
@@ -123,35 +135,39 @@ export function findOnCoursePackageForPlayers(
     byCoaches.set(coaches, list);
   }
 
-  const tiers = [...byCoaches.entries()]
-    .map(([coaches, opts]) => ({
-      coaches,
-      maxPlayers: Math.max(...opts.map((o) => Number(o.playersCount) || 1)),
-      opts,
-    }))
-    .sort((a, b) => a.coaches - b.coaches);
-
-  const tier = tiers.find((entry) => entry.maxPlayers >= playerCount);
-  if (!tier) return null;
-
-  return (
-    tier.opts.find((option) => Number(option.playersCount) === playerCount) ??
-    null
+  // First try the current package's own coach tier so increasing/decreasing players
+  // stays within the selected coach tier when supported.
+  const currentCoaches = Number(current.coachesCount) || 1;
+  const sameTierMatch = (byCoaches.get(currentCoaches) ?? []).find(
+    (option) => Number(option.playersCount) === playerCount,
   );
+  if (sameTierMatch) return sameTierMatch;
+
+  // Otherwise pick the lowest coach tier that actually contains an exact playerCount match
+  const tiers = [...byCoaches.entries()].sort((a, b) => a[0] - b[0]);
+  for (const [, opts] of tiers) {
+    const match = opts.find(
+      (option) => Number(option.playersCount) === playerCount,
+    );
+    if (match) return match;
+  }
+
+  return null;
 }
 
 export function applyPackageToMetadata(
   metadata: string | null | undefined,
   pkg: PricingOption,
+  isSeries = false,
 ): string {
   const meta = parseCartMetadata(metadata);
   return JSON.stringify({
     ...meta,
     packageId: pkg.id,
     duration: pkg.title ?? meta.duration,
-    playersCount: Number(pkg.playersCount) || 1,
+    playersCount: isSeries ? 1 : Number(pkg.playersCount) || 1,
     coachesCount: Number(pkg.coachesCount) || 0,
-    isOnCourse: Boolean(pkg.isOnCourse),
+    isOnCourse: isSeries ? false : Boolean(pkg.isOnCourse),
     packagePrice: Number(pkg.price),
   });
 }
@@ -168,9 +184,19 @@ export function getCartItemOnCourseLimits(item: {
   }
 
   const options = parsePricingOptions(item.program?.pricingOptions);
-  const current =
-    options.find((option) => option.id === meta.packageId) ??
-    options.find((option) => option.isOnCourse);
+  const hasExplicitPackageId =
+    typeof meta.packageId === "string" && meta.packageId.length > 0;
+  const current = hasExplicitPackageId
+    ? options.find((option) => option.id === meta.packageId)
+    : options.find((option) => option.isOnCourse);
+
+  if (hasExplicitPackageId && !current) {
+    return {
+      isOnCourse: true,
+      min: Number(meta.playersCount) || 1,
+      max: 0,
+    };
+  }
 
   if (current) {
     const range = getOnCoursePlayerRange(options, current);

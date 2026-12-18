@@ -129,7 +129,7 @@ export function ContactForm() {
                       );
                       field.onChange(formatted);
                     }}
-                    maxLength={14}
+                    maxLength={20}
                   />
                 </FormControl>
                 <FormMessage />

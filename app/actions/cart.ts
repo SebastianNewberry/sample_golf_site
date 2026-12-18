@@ -178,6 +178,7 @@ export async function addToCart(data: {
         );
 
         if (matchedOption.isOnCourse) {
+          const initialOption = matchedOption;
           const resolved = findOnCoursePackageForPlayers(
             options,
             matchedOption,
@@ -193,6 +194,16 @@ export async function addToCart(data: {
             };
           }
           matchedOption = resolved;
+          if (resolved.id === initialOption.id) {
+            const clientPrice = Math.round(Number(data.price) * 100);
+            const serverPrice = Math.round(Number(matchedOption.price) * 100);
+            if (clientPrice !== serverPrice) {
+              return {
+                success: false,
+                error: "Price mismatch. Security validation failed.",
+              };
+            }
+          }
         } else {
           const clientPrice = Math.round(Number(data.price) * 100);
           const serverPrice = Math.round(Number(matchedOption.price) * 100);
@@ -235,11 +246,16 @@ export async function addToCart(data: {
 
         const numSlots = slotsToValidate.length;
 
-        // Validate session count
-        if (numSlots !== Number(matchedOption.sessionCount)) {
+        // Validate session count (default omitted/non-positive sessionCount to 1)
+        const rawSessionCount = Number(matchedOption.sessionCount);
+        const expectedSessionCount =
+          Number.isFinite(rawSessionCount) && rawSessionCount > 0
+            ? rawSessionCount
+            : 1;
+        if (numSlots !== expectedSessionCount) {
           return {
             success: false,
-            error: `This package requires exactly ${matchedOption.sessionCount} sessions.`,
+            error: `This package requires exactly ${expectedSessionCount} ${expectedSessionCount === 1 ? "session" : "sessions"}.`,
           };
         }
 
@@ -557,13 +573,14 @@ export async function addToCart(data: {
         const metadata = applyPackageToMetadata(
           normalizedMetaInput,
           matchedOption,
+          isSeries,
         );
 
         // Serialize same-cart mutations so rapid double-clicks or parallel tabs
         // cannot insert overlapping private slots or exceed per-slot series capacity.
         const txResult = await withTransaction(async (tx) => {
           await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_write_${cart.id}`}))`,
+            sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_lock_${cart.id}`}))`,
           );
 
           const lockedItems = await tx
@@ -781,7 +798,7 @@ export async function addToCart(data: {
 
     const groupTxResult = await withTransaction(async (tx) => {
       await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_write_${cart.id}`}))`,
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_lock_${cart.id}`}))`,
       );
 
       if (data.programSessionId) {
@@ -821,7 +838,7 @@ export async function addToCart(data: {
           programSessionId: data.programSessionId,
           registrationType: authoritativeRegistrationType,
           priceAtAdd: finalPrice.toFixed(2), // Use strictly backend validated price
-          metadata: data.metadata,
+          metadata: undefined,
           quantity: requestedQuantity,
         },
         tx,
@@ -1035,14 +1052,19 @@ export async function updateCartItem(itemId: string, quantity: number) {
     );
 
     if (isOnCourse) {
-      const currentPackage =
-        selectedPackage?.isOnCourse
+      const hasExplicitPackageId =
+        typeof metadataObj.packageId === "string" &&
+        metadataObj.packageId.length > 0;
+      const currentPackage = hasExplicitPackageId
+        ? selectedPackage?.isOnCourse
           ? selectedPackage
-          : options.find((option) => option.isOnCourse);
+          : undefined
+        : options.find((option) => option.isOnCourse);
       if (!currentPackage) {
         return {
           success: false,
-          error: "The selected on-course package is no longer available.",
+          error:
+            "The selected on-course package is no longer available. Please remove it from your cart.",
         };
       }
       const resolved = findOnCoursePackageForPlayers(
@@ -1122,7 +1144,7 @@ export async function updateCartItem(itemId: string, quantity: number) {
 
       await withTransaction(async (tx) => {
         await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_write_${cartData.id}`}))`,
+          sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_lock_${cartData.id}`}))`,
         );
         await tx
           .update(cartItemTable)
@@ -1264,14 +1286,14 @@ export async function updateCartItem(itemId: string, quantity: number) {
         const availableForItem = Math.max(0, remaining - otherInCart);
         return {
           success: false,
-          error: `Only ${availableForItem} ${availableForItem === 1 ? "spot is" : "spots are"} available for this session.`,
+          error: `Only ${availableForItem} ${availableForItem === 1 ? "spot is" : "spots are"} available.`,
         };
       }
     }
 
     const updateTxResult = await withTransaction(async (tx) => {
       await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_write_${cartData.id}`}))`,
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`cart_lock_${cartData.id}`}))`,
       );
 
       const lockedItems = await tx
@@ -1370,7 +1392,7 @@ export async function updateCartItem(itemId: string, quantity: number) {
           const availableForItem = Math.max(0, remaining - otherInCart);
           return {
             success: false as const,
-            error: `Only ${availableForItem} ${availableForItem === 1 ? "spot is" : "spots are"} available for this session.`,
+            error: `Only ${availableForItem} ${availableForItem === 1 ? "spot is" : "spots are"} available.`,
           };
         }
       }
@@ -1383,13 +1405,21 @@ export async function updateCartItem(itemId: string, quantity: number) {
       return updateTxResult;
     }
 
+    let priceUpdates: Awaited<
+      ReturnType<typeof reconcileCartPricing>
+    >["priceUpdates"] = [];
     if (cartData.items.length > 0) {
-      await reconcileCartPricing(
+      const reconcileResult = await reconcileCartPricing(
         cartData.items.map((i) => (i.id === itemId ? { ...i, quantity } : i)),
       );
+      priceUpdates = reconcileResult.priceUpdates;
     }
 
-    return { success: true, message: "Cart updated" };
+    return {
+      success: true,
+      message: "Cart updated",
+      ...(priceUpdates.length > 0 ? { priceUpdates } : {}),
+    };
   } catch (error) {
     console.error("Error updating cart:", error);
     return { success: false, error: "Failed to update cart" };

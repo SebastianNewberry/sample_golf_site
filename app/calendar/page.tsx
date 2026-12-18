@@ -1,13 +1,6 @@
 import React from "react";
 import Link from "next/link";
-import { count, eq, sql } from "drizzle-orm";
 import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
-import { db } from "@/db";
-import {
-  adultRegistration,
-  juniorProgramRegistration,
-  seriesSlotEnrollment,
-} from "@/db/schema";
 import {
   ProgramCalendar,
   CalendarEvent,
@@ -20,13 +13,14 @@ import {
   parseLocalDate,
 } from "@/lib/session-schedule";
 import {
+  getCalendarEnrollmentCounts,
   getProgramById,
   getProgramsWithSessions,
   getProgramVisibility,
 } from "@/db/queries/programs";
 import { parsePricingOptions } from "@/lib/pricing-options";
 import { getPrivateInstructionSlots } from "@/db/queries/private-instruction";
-import { getBookablePrivateWindows } from "@/lib/purchase-availability";
+import { getBookablePrivateSchedule } from "@/lib/purchase-availability";
 import {
   ADULT_PRIVATE_INSTRUCTION_DESCRIPTION,
   JUNIOR_PRIVATE_INSTRUCTION_DESCRIPTION,
@@ -105,42 +99,11 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
   const [
     adultPrograms,
     juniorPrograms,
-    adultCounts,
-    juniorCounts,
-    seriesSlotCounts,
+    { adultCounts, juniorCounts, seriesSlotCounts },
   ] = await Promise.all([
     getProgramsWithSessions("adult"),
     getProgramsWithSessions("junior"),
-    db
-      .select({
-        sessionId: adultRegistration.programSessionId,
-        enrolled: count(),
-      })
-      .from(adultRegistration)
-      .where(eq(adultRegistration.paymentStatus, "paid"))
-      .groupBy(adultRegistration.programSessionId),
-    db
-      .select({
-        sessionId: juniorProgramRegistration.programSessionId,
-        enrolled: count(),
-      })
-      .from(juniorProgramRegistration)
-      .where(eq(juniorProgramRegistration.paymentStatus, "paid"))
-      .groupBy(juniorProgramRegistration.programSessionId),
-    db
-      .select({
-        sessionId: seriesSlotEnrollment.programSessionId,
-        slotDate: sql<string>`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
-        slotStartTime: seriesSlotEnrollment.slotStartTime,
-        enrolled: count(),
-      })
-      .from(seriesSlotEnrollment)
-      .where(eq(seriesSlotEnrollment.status, "confirmed"))
-      .groupBy(
-        seriesSlotEnrollment.programSessionId,
-        sql`LEFT(${seriesSlotEnrollment.slotDate}, 10)`,
-        seriesSlotEnrollment.slotStartTime,
-      ),
+    getCalendarEnrollmentCounts(),
   ]);
 
   const adultEnrolledMap = new Map<string, number>();
@@ -268,6 +231,7 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
           const startIsoDate = startDt.toISOString().endsWith("T00:00:00.000Z")
             ? startDt.toISOString().slice(0, 10)
             : formatInTimeZone(startDt, "America/New_York", "yyyy-MM-dd");
+          if (startIsoDate < todayEst) continue;
 
           const enrolled = enrolledMap.get(session.id) ?? 0;
           const remaining = Math.max(0, session.capacity - enrolled);
@@ -310,23 +274,14 @@ async function addPrivateInstructionEvents(
     "/junior-programs/private-instruction",
   );
 
-  const getMinDurationMinutes = (pricingOptionsRaw: unknown): number => {
-    const options = parsePricingOptions(pricingOptionsRaw);
-    const durations = options
-      .map((opt) => Number(opt.durationMinutes))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    return durations.length > 0 ? Math.min(...durations) : 60;
-  };
-
   if (adultPrivate && isIdActive(adultPrivate.id)) {
     const [adultAvailableSlots, adultProgram] = await Promise.all([
       getPrivateInstructionSlots("adult"),
       getProgramById(adultPrivate.id),
     ]);
-    const minAdultMinutes = getMinDurationMinutes(adultProgram?.pricingOptions);
-    const adultWindows = getBookablePrivateWindows(
+    const adultWindows = getBookablePrivateSchedule(
       adultAvailableSlots,
-      minAdultMinutes,
+      parsePricingOptions(adultProgram?.pricingOptions),
     );
     const adultByDate = new Map<string, string[]>();
     for (const w of adultWindows) {
@@ -356,10 +311,9 @@ async function addPrivateInstructionEvents(
       getPrivateInstructionSlots("junior"),
       getProgramById(juniorPrivate.id),
     ]);
-    const minJuniorMinutes = getMinDurationMinutes(juniorProgram?.pricingOptions);
-    const juniorWindows = getBookablePrivateWindows(
+    const juniorWindows = getBookablePrivateSchedule(
       juniorAvailableSlots,
-      minJuniorMinutes,
+      parsePricingOptions(juniorProgram?.pricingOptions),
     );
     const juniorByDate = new Map<string, string[]>();
     for (const w of juniorWindows) {

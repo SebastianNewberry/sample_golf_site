@@ -6,7 +6,7 @@ import type { ProgramDetail } from "@/lib/program-details";
 
 interface ProgramFeaturesAndDetailsProps {
   features: string[] | null;
-  details: string | any[] | null;
+  details: string | ProgramDetail[] | null;
 }
 
 export function ProgramFeaturesAndDetails({

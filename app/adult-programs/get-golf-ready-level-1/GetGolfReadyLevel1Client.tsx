@@ -1,11 +1,12 @@
 "use client";
 
+import type { StaticImageData } from "next/image";
 import { ProgramCard } from "@/app/components/ProgramCard";
 import type { ProgramPurchaseSession } from "@/app/components/ProgramPurchaseSection";
 
 interface GetGolfReadyLevel1ClientProps {
   imageUrl?: string | undefined;
-  defaultImage: any;
+  defaultImage: StaticImageData | string;
   title: string;
   description: string;
   programId: string;

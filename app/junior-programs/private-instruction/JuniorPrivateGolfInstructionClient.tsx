@@ -36,17 +36,38 @@ import { SessionSchedulePanel } from "@/app/components/SessionSchedulePanel";
 import { DisabledActionTooltip } from "@/app/components/DisabledActionTooltip";
 import { MobileProgramStickyBar } from "@/app/components/MobileProgramStickyBar";
 import { useProgramVisibility } from "@/app/components/ProgramVisibilityContext";
+import { parsePricingOptions, type PricingOption } from "@/lib/pricing-options";
+import type { TimeSlot } from "@/lib/availability";
+import type { ProgramDetail } from "@/lib/program-details";
 import {
   countBookablePrivateSessions,
-  getBookablePrivateWindows,
+  getBookablePrivateSchedule,
   NO_SESSIONS_AVAILABLE,
   NOT_ENOUGH_TIMES_AVAILABLE,
   PROGRAM_NO_LONGER_AVAILABLE,
 } from "@/lib/purchase-availability";
 
+interface PrivateProgramData {
+  id: string;
+  name: string;
+  description: string;
+  price?: string | number | null;
+  duration?: string | null;
+  features?: string[] | null;
+  details?: string | ProgramDetail[] | null;
+  pricingOptions?: unknown;
+  imageUrl?: string | null;
+}
+
+interface SelectedPrivateSlot {
+  date: Date;
+  startTime: string;
+  endTime: string;
+}
+
 interface JuniorPrivateGolfInstructionClientProps {
-  program: any;
-  initialAvailableSlots: any[];
+  program: PrivateProgramData;
+  initialAvailableSlots: TimeSlot[];
 }
 
 export function JuniorPrivateGolfInstructionClient({
@@ -61,17 +82,9 @@ export function JuniorPrivateGolfInstructionClient({
   const [prunedNotice, setPrunedNotice] = useState<string | null>(null);
   const [isBuyNowLoading, setIsBuyNowLoading] = useState(false);
 
-  // State
-  const [selectedDuration, setSelectedDuration] = useState<string>("");
-  const [selectedPrice, setSelectedPrice] = useState<number>(0);
+  // State (package details derived live from pricingOptions so router.refresh() updates price/rules)
   const [selectedPackageId, setSelectedPackageId] = useState<string>("");
-  const [selectedSessionCount, setSelectedSessionCount] = useState<number>(1);
-  const [selectedDurationMinutes, setSelectedDurationMinutes] =
-    useState<number>(60);
-  const [selectedPlayersCount, setSelectedPlayersCount] = useState<number>(1);
-  const [selectedIsOnCourse, setSelectedIsOnCourse] = useState<boolean>(false);
-  const [selectedCoachesCount, setSelectedCoachesCount] = useState<number>(0);
-  const [selectedSlots, setSelectedSlots] = useState<any[]>([]); // Array of slots
+  const [selectedSlots, setSelectedSlots] = useState<SelectedPrivateSlot[]>([]); // Array of slots
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const bookingSectionRef = useRef<HTMLDivElement>(null);
   const scheduleSectionRef = useRef<HTMLDivElement>(null);
@@ -151,10 +164,11 @@ export function JuniorPrivateGolfInstructionClient({
 
     const result: Array<{ date: Date; startTime: string; endTime: string }> = [];
     for (const slot of initialAvailableSlots) {
-      const dateObj =
+      const dateStr =
         typeof slot.date === "string"
-          ? parseLocalDate(slot.date)
-          : new Date(slot.date);
+          ? slot.date
+          : formatInTimeZone(new Date(slot.date), "America/New_York", "yyyy-MM-dd");
+      const dateObj = parseLocalDate(dateStr);
       const dateKey = format(dateObj, "yyyy-MM-dd");
       if (dateKey < todayKey) continue;
 
@@ -176,33 +190,72 @@ export function JuniorPrivateGolfInstructionClient({
   }, [initialAvailableSlots, nowTick]);
 
   // Parse DB Pricing Options
-  const pricingOptions = useMemo(() => {
-    if (!program?.pricingOptions) return [];
-    try {
-      if (typeof program.pricingOptions === "string") {
-        return JSON.parse(program.pricingOptions);
-      }
-      return program.pricingOptions;
-    } catch (e) {
-      console.error("Error parsing program pricing options", e);
-      return [];
-    }
-  }, [program?.pricingOptions]);
+  const pricingOptions = useMemo(
+    () => parsePricingOptions(program?.pricingOptions),
+    [program?.pricingOptions],
+  );
 
-  const sidebarBookableSchedule = useMemo(() => {
-    const durations = pricingOptions
-      .map((p: { durationMinutes?: number }) => Number(p.durationMinutes))
-      .filter((n: number) => Number.isFinite(n) && n > 0);
-    const minMinutes = durations.length > 0 ? Math.min(...durations) : 60;
-    return getBookablePrivateWindows(availableSlots, minMinutes, cartSlots);
-  }, [availableSlots, pricingOptions, cartSlots]);
+  const selectedPackage = useMemo(
+    () =>
+      pricingOptions.find(
+        (p: { id?: string }) => p.id === selectedPackageId,
+      ) ?? null,
+    [pricingOptions, selectedPackageId],
+  );
+  const selectedDuration = selectedPackage?.title ?? "";
+  const selectedPrice = selectedPackage ? Number(selectedPackage.price) || 0 : 0;
+  const selectedSessionCount = selectedPackage
+    ? Number(selectedPackage.sessionCount) || 1
+    : 1;
+  const selectedDurationMinutes = selectedPackage
+    ? Number(selectedPackage.durationMinutes) || 60
+    : 60;
+  const selectedPlayersCount = selectedPackage
+    ? Number(selectedPackage.playersCount) || 1
+    : 1;
+  const selectedIsOnCourse = Boolean(selectedPackage?.isOnCourse);
+  const selectedCoachesCount = selectedPackage
+    ? Number(selectedPackage.coachesCount) || 0
+    : 0;
+
+  // Reset selected slots if the selected package is removed or its session/duration rules change
+  const prevPackageSpecRef = useRef<string>("");
+  useEffect(() => {
+    if (selectedPackageId && !selectedPackage) {
+      setSelectedPackageId("");
+      setSelectedSlots([]);
+      setIsCalendarOpen(false);
+      setPrunedNotice(
+        "The selected package is no longer available. Please choose another package.",
+      );
+      prevPackageSpecRef.current = "";
+      return;
+    }
+    const nextSpec = selectedPackage
+      ? `${selectedPackageId}|${selectedSessionCount}|${selectedDurationMinutes}`
+      : "";
+    if (prevPackageSpecRef.current && prevPackageSpecRef.current !== nextSpec) {
+      setSelectedSlots([]);
+    }
+    prevPackageSpecRef.current = nextSpec;
+  }, [
+    selectedPackageId,
+    selectedPackage,
+    selectedSessionCount,
+    selectedDurationMinutes,
+  ]);
+
+  const sidebarBookableSchedule = useMemo(
+    () => getBookablePrivateSchedule(availableSlots, pricingOptions, cartSlots),
+    [availableSlots, pricingOptions, cartSlots],
+  );
 
   const noOpenTimes = sidebarBookableSchedule.length === 0;
 
   const stickyPriceLabel = useMemo(() => {
     if (selectedPrice > 0) return `$${selectedPrice}`;
     const prices = pricingOptions
-      .map((p: any) => Number(p.price))
+      .map((p: PricingOption) => Number(p.price))
       .filter((n: number) => Number.isFinite(n) && n > 0);
     if (prices.length > 0) return `From $${Math.min(...prices)}`;
     return "Private Instruction";
@@ -212,22 +265,15 @@ export function JuniorPrivateGolfInstructionClient({
   const maxSlots = selectedSessionCount || 1;
 
   // Invalidate selected slot if duration changes
-  const handlePriceSelect = (pkg: any) => {
+  const handlePriceSelect = (pkg: PricingOption) => {
     if (successTimerRef.current) window.clearTimeout(successTimerRef.current);
     setShowSuccess(false);
     setPrunedNotice(null);
-    setSelectedDuration(pkg.title);
-    setSelectedPrice(Number(pkg.price));
     setSelectedPackageId(pkg.id);
-    setSelectedSessionCount(Number(pkg.sessionCount) || 1);
-    setSelectedDurationMinutes(Number(pkg.durationMinutes) || 60);
-    setSelectedPlayersCount(Number(pkg.playersCount) || 1);
-    setSelectedIsOnCourse(Boolean(pkg.isOnCourse));
-    setSelectedCoachesCount(Number(pkg.coachesCount) || 0);
     setSelectedSlots([]); // Reset date selection
   };
 
-  const handleSlotSelect = (slot: any) => {
+  const handleSlotSelect = (slot: SelectedPrivateSlot) => {
     // Check if slot is already selected
     const isAlreadySelected = selectedSlots.some(
       (s) =>
@@ -250,7 +296,7 @@ export function JuniorPrivateGolfInstructionClient({
     }
   };
 
-  const handleRemoveSlot = (slotToRemove: any) => {
+  const handleRemoveSlot = (slotToRemove: SelectedPrivateSlot) => {
     setSelectedSlots(
       selectedSlots.filter(
         (s) =>
@@ -294,7 +340,7 @@ export function JuniorPrivateGolfInstructionClient({
       isAddingToCart ||
       isBuyNowLoading ||
       selectedSlots.length !== maxSlots ||
-      !selectedDuration
+      !selectedPackage
     ) {
       return;
     }
@@ -367,7 +413,7 @@ export function JuniorPrivateGolfInstructionClient({
       isAddingToCart ||
       isBuyNowLoading ||
       selectedSlots.length !== maxSlots ||
-      !selectedDuration
+      !selectedPackage
     ) {
       return;
     }
@@ -416,12 +462,7 @@ export function JuniorPrivateGolfInstructionClient({
 
       if (result.success) {
         setPrunedNotice(null);
-        setSelectedSlots([]);
-        await refreshCart();
-        setIsCalendarOpen(false);
-        setIsBuyNowLoading(false);
-        submittingRef.current = false;
-        suppressPruneNoticeRef.current = false;
+        await refreshCart({ force: true });
         router.push("/cart");
       } else {
         suppressPruneNoticeRef.current = false;
@@ -471,6 +512,7 @@ export function JuniorPrivateGolfInstructionClient({
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
         suppressPruneNoticeRef.current = false;
+        submittingRef.current = false;
         setIsBuyNowLoading(false);
         setSelectedSlots([]);
         setIsCalendarOpen(false);
@@ -568,7 +610,7 @@ export function JuniorPrivateGolfInstructionClient({
   }, [availableSlots, selectedDurationMinutes, cartSlots]);
 
   const hasEnoughTimesForSelected =
-    !selectedDuration || selectedBookableCount >= maxSlots;
+    !selectedPackage || selectedBookableCount >= maxSlots;
 
   // Clean up success toast timer on unmount
   useEffect(() => {
@@ -585,8 +627,6 @@ export function JuniorPrivateGolfInstructionClient({
       (!isProgramActive || noOpenTimes || !hasEnoughTimesForSelected)
     ) {
       setSelectedPackageId("");
-      setSelectedDuration("");
-      setSelectedPrice(0);
       setSelectedSlots([]);
     }
   }, [
@@ -601,7 +641,7 @@ export function JuniorPrivateGolfInstructionClient({
     ? PROGRAM_NO_LONGER_AVAILABLE
     : noOpenTimes
       ? NO_SESSIONS_AVAILABLE
-      : !selectedDuration
+      : !selectedPackage
         ? "Select a package above first"
         : !hasEnoughTimesForSelected
           ? NOT_ENOUGH_TIMES_AVAILABLE
@@ -702,7 +742,8 @@ export function JuniorPrivateGolfInstructionClient({
                         }
                         alt={program.name || "Junior Private Golf Instruction"}
                         fill
-                        sizes="(max-width: 1024px) 100vw, 600px"
+                        quality={95}
+                        sizes="(max-width: 1024px) 100vw, 1200px"
                         className={`${programCardImageClass} object-bottom`}
                         priority
                       />
@@ -767,22 +808,25 @@ export function JuniorPrivateGolfInstructionClient({
                       Select Private Instruction Package
                     </h3>
 
-                    {pricingOptions.filter((p: any) => !p.isOnCourse).length >
+                    {pricingOptions.filter((p: PricingOption) => !p.isOnCourse).length >
                       0 && (
                       <div data-program-reveal className="mb-8">
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                           {pricingOptions
-                            .filter((p: any) => !p.isOnCourse)
-                            .map((pkg: any) => {
+                            .filter((p: PricingOption) => !p.isOnCourse)
+                            .map((pkg: PricingOption) => {
                               const packageBlockReason =
                                 getPackageBlockReason(pkg);
                               const isUnavailable = Boolean(packageBlockReason);
                               const content = (
-                                <div
+                                <button
+                                  type="button"
+                                  disabled={isUnavailable}
+                                  aria-pressed={!isUnavailable && selectedPackageId === pkg.id}
                                   onClick={() => {
                                     if (!isUnavailable) handlePriceSelect(pkg);
                                   }}
-                                  className={`p-2 rounded-xl border-2 transition-all flex flex-col items-center justify-center text-center gap-1 min-h-[8rem] select-none
+                                  className={`w-full p-2 rounded-xl border-2 transition-all flex flex-col items-center justify-center text-center gap-1 min-h-[8rem] select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--golf-orange))]/60
                                     ${isUnavailable ? "opacity-50 pointer-events-none bg-gray-50 border-gray-200" : "cursor-pointer"}
                                     ${
                                       !isUnavailable &&
@@ -802,11 +846,11 @@ export function JuniorPrivateGolfInstructionClient({
                                     ${pkg.price}
                                   </p>
                                   <p className="text-xs text-gray-400">
-                                    {pkg.sessionCount === 1
+                                    {(Number(pkg.sessionCount) || 1) === 1
                                       ? "Single Session"
-                                      : `${pkg.sessionCount} Sessions`}
+                                      : `${Number(pkg.sessionCount)} Sessions`}
                                   </p>
-                                </div>
+                                </button>
                               );
 
                               return (
@@ -822,7 +866,7 @@ export function JuniorPrivateGolfInstructionClient({
                       </div>
                     )}
 
-                    {pricingOptions.filter((p: any) => p.isOnCourse).length >
+                    {pricingOptions.filter((p: PricingOption) => p.isOnCourse).length >
                       0 && (
                       <div
                         data-program-reveal
@@ -843,17 +887,20 @@ export function JuniorPrivateGolfInstructionClient({
                         </p>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           {pricingOptions
-                            .filter((p: any) => p.isOnCourse)
-                            .map((pkg: any) => {
+                            .filter((p: PricingOption) => p.isOnCourse)
+                            .map((pkg: PricingOption) => {
                               const packageBlockReason =
                                 getPackageBlockReason(pkg);
                               const isUnavailable = Boolean(packageBlockReason);
                               const content = (
-                                <div
+                                <button
+                                  type="button"
+                                  disabled={isUnavailable}
+                                  aria-pressed={!isUnavailable && selectedPackageId === pkg.id}
                                   onClick={() => {
                                     if (!isUnavailable) handlePriceSelect(pkg);
                                   }}
-                                  className={`p-4 rounded-xl border-2 transition-all flex items-center justify-between select-none
+                                  className={`w-full p-4 rounded-xl border-2 transition-all flex items-center justify-between text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--golf-orange))]/60
                                     ${isUnavailable ? "opacity-50 pointer-events-none bg-gray-50 border-gray-200" : "cursor-pointer"}
                                     ${
                                       !isUnavailable &&
@@ -886,7 +933,7 @@ export function JuniorPrivateGolfInstructionClient({
                                   >
                                     ${pkg.price}
                                   </p>
-                                </div>
+                                </button>
                               );
 
                               return (
@@ -934,9 +981,11 @@ export function JuniorPrivateGolfInstructionClient({
                               : "Schedule your session(s)"}
                           </p>
                           <p className="text-xs text-gray-500 mt-1">
-                            {selectedDuration
-                              ? "Pick your times and add to cart or buy now inside the calendar"
-                              : "Select a package above first"}
+                            {calendarBlockReason
+                              ? calendarBlockReason
+                              : selectedPackage
+                                ? "Pick your times and add to cart or buy now inside the calendar"
+                                : "Select a package above first"}
                           </p>
                         </div>
                         {selectedSlots.length >= maxSlots && (
@@ -1017,13 +1066,13 @@ export function JuniorPrivateGolfInstructionClient({
       </div>
 
       <MobileProgramStickyBar
-        targetRef={selectedPackageId ? scheduleSectionRef : bookingSectionRef}
+        targetRef={selectedPackage ? scheduleSectionRef : bookingSectionRef}
         priceLabel={stickyPriceLabel}
         sublabel={selectedDuration || "Junior Private Lessons"}
         ctaLabel={
-          selectedPackageId ? "Select Dates & Times" : "Select Package & Times"
+          selectedPackage ? "Select Dates & Times" : "Select Package & Times"
         }
-        showBeforeScroll={Boolean(selectedPackageId)}
+        showBeforeScroll={Boolean(selectedPackage)}
         enabled={
           isProgramActive &&
           !noOpenTimes &&
