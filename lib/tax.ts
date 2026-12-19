@@ -1,5 +1,6 @@
 import "server-only";
 
+import { Resource } from "sst";
 import stripe from "@/lib/stripe";
 
 export const ACADEMY_TAX_ADDRESS = {
@@ -11,7 +12,7 @@ export const ACADEMY_TAX_ADDRESS = {
 } as const;
 
 export function isSalesTaxInclusive(): boolean {
-  const value = process.env.SALES_TAX_INCLUSIVE;
+  const value = Resource.SALES_TAX_INCLUSIVE.value;
   if (value === undefined || value === "") return false;
   return value === "true" || value === "1";
 }

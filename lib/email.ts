@@ -2,6 +2,7 @@ import "server-only";
 
 import fs from "node:fs";
 import path from "node:path";
+import { Resource } from "sst";
 import { resend, DEFAULT_FROM_EMAIL, hasEmailApiKey } from "./resend";
 
 interface SessionDate {
@@ -155,11 +156,7 @@ function formatReceiptSummaryText(orderSummary?: OrderSummary): string {
 const DEFAULT_PUBLIC_SITE_URL = "https://toskigolfacademy.com";
 
 function getPublicBaseUrl(): string {
-  const raw = (
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    ""
-  )
+  const raw = (Resource.NEXT_PUBLIC_APP_URL.value || "")
     .trim()
     .replace(/\/+$/, "");
   if (!raw || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(raw)) {
@@ -915,7 +912,7 @@ export async function sendScheduleConflictEmail(
   params: ScheduleConflictEmailParams,
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const ownerEmail = process.env.SITE_OWNER_EMAIL?.trim();
+    const ownerEmail = Resource.SITE_OWNER_EMAIL.value?.trim();
     if (!ownerEmail) {
       console.warn(
         "[Email] SITE_OWNER_EMAIL is not configured; skipping schedule conflict alert.",
@@ -1040,9 +1037,7 @@ export async function sendContactFormNotification(params: {
   message: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const staffEmail = (
-      process.env.CONTACT_NOTIFICATION_EMAIL || process.env.SITE_OWNER_EMAIL
-    )?.trim();
+    const staffEmail = Resource.SITE_OWNER_EMAIL.value?.trim();
     if (!staffEmail) {
       console.warn("[Email] No staff email configured; skipping contact form notification.");
       return { success: false, error: "Staff email not configured" };

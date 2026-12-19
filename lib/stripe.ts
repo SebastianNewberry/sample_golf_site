@@ -1,9 +1,10 @@
 import "server-only";
 
 import Stripe from 'stripe';
+import { Resource } from 'sst';
 
-// Initialize Stripe with the secret key from environment variables
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
+// Initialize Stripe with the secret key from SST Resource
+const stripe = new Stripe(Resource.STRIPE_SECRET_KEY.value, {
   apiVersion: '2025-12-15.clover',
 });
 

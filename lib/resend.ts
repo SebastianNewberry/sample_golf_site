@@ -1,16 +1,17 @@
 import "server-only";
 
 import { Resend } from "resend";
+import { Resource } from "sst";
 
 let cachedResend: Resend | null = null;
 
 /**
  * Lazily initialize the Resend client so `next build` doesn't crash when
- * EMAIL_API_KEY / RESEND_API_KEY isn't present in the build environment.
+ * EMAIL_API_KEY isn't present in the build environment.
  */
 export function getResend(): Resend {
   if (!cachedResend) {
-    const apiKey = process.env.EMAIL_API_KEY || process.env.RESEND_API_KEY;
+    const apiKey = Resource.EMAIL_API_KEY.value;
     cachedResend = new Resend(apiKey);
   }
   return cachedResend;
@@ -23,7 +24,7 @@ export const resend = {
 };
 
 export function hasEmailApiKey(): boolean {
-  return Boolean(process.env.EMAIL_API_KEY || process.env.RESEND_API_KEY);
+  return Boolean(Resource.EMAIL_API_KEY.value);
 }
 
 // Default sender email address for all outgoing emails
@@ -31,4 +32,4 @@ export function hasEmailApiKey(): boolean {
 // domain is verified in Resend. Resend's test sender below can ONLY deliver to the
 // Resend account owner's own address — customers receive nothing.
 export const DEFAULT_FROM_EMAIL =
-  process.env.EMAIL_FROM?.trim() || "onboarding@resend.dev";
+  Resource.EMAIL_FROM.value?.trim() || "onboarding@resend.dev";

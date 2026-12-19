@@ -2,11 +2,12 @@ import "server-only";
 
 import { google, calendar_v3, people_v1 } from 'googleapis';
 import { Credentials } from 'google-auth-library';
+import { Resource } from 'sst';
 
 // Google OAuth2 configuration
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
-const REDIRECT_URI = process.env.GOOGLE_REDIRECT_URI || `${process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'}/api/auth/google`;
+const GOOGLE_CLIENT_ID = Resource.GOOGLE_CLIENT_ID.value;
+const GOOGLE_CLIENT_SECRET = Resource.GOOGLE_CLIENT_SECRET.value;
+const REDIRECT_URI = `${Resource.NEXT_PUBLIC_APP_URL.value || 'http://localhost:3000'}/api/auth/google`;
 
 if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
     console.warn('Google Calendar credentials not found in environment variables');

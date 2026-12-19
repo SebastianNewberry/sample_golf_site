@@ -3,9 +3,17 @@ import "server-only";
 import { neon, Pool } from "@neondatabase/serverless";
 import { drizzle as drizzleHttp } from "drizzle-orm/neon-http";
 import { drizzle as drizzleServerless } from "drizzle-orm/neon-serverless";
+import { Resource } from "sst";
 import * as schema from "./schema";
 
-const sql = neon(process.env.DATABASE_URL!);
+const databaseUrl = Resource.DATABASE_URL.value;
+if (!databaseUrl) {
+  throw new Error(
+    "DATABASE_URL is missing or empty. Set it via `pnpm sst secret set DATABASE_URL <value>`.",
+  );
+}
+
+const sql = neon(databaseUrl);
 
 // Stateless HTTP client for fast reads and single-statement writes
 export const db = drizzleHttp(sql, { schema });
@@ -22,7 +30,7 @@ export type DbTransaction = Parameters<
 export async function withTransaction<T>(
   fn: (tx: DbTransaction) => Promise<T>,
 ): Promise<T> {
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL! });
+  const pool = new Pool({ connectionString: databaseUrl });
   try {
     const txDb = drizzleServerless(pool, { schema });
     return await txDb.transaction(fn);
