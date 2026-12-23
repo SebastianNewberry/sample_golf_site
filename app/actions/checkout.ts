@@ -46,9 +46,12 @@ import {
   formatSlotDateDisplay,
   formatTime12h,
   hasSessionStarted,
+  isUnlimitedCapacity,
   normalizeDateString,
   parseLocalDate,
   parseSchedule,
+  resolveSlotCapacity,
+  zonedSlotTimeToUtc,
 } from "@/lib/session-schedule";
 import { getOrCreateRegularUser } from "@/db/queries/users";
 import { getProgramById, getProgramSessionById } from "@/db/queries/programs";
@@ -1502,12 +1505,14 @@ async function isWithinAvailabilityInTx(
         firstProg?.type === "junior"
           ? "junior"
           : "adult";
-      const startDate = fromZonedTime(
-        `${group.slot.date} ${group.slot.startTime}`,
+      const startDate = zonedSlotTimeToUtc(
+        group.slot.date,
+        group.slot.startTime,
         "America/New_York",
       );
-      const endDate = fromZonedTime(
-        `${group.slot.date} ${group.slot.endTime}`,
+      const endDate = zonedSlotTimeToUtc(
+        group.slot.date,
+        group.slot.endTime,
         "America/New_York",
       );
       if (
@@ -1594,12 +1599,14 @@ async function isWithinAvailabilityInTx(
         if (sSlots && sSlots.length > 0) {
           const overlaps = sSlots.some((ss) => {
             const d = normalizeDateString(ss.date);
-            const sStart = fromZonedTime(
-              `${d} ${ss.startTime}`,
+            const sStart = zonedSlotTimeToUtc(
+              d,
+              ss.startTime,
               "America/New_York",
             );
-            const sEnd = fromZonedTime(
-              `${d} ${ss.endTime}`,
+            const sEnd = zonedSlotTimeToUtc(
+              d,
+              ss.endTime,
               "America/New_York",
             );
             return sStart < endDate && sEnd > startDate;
@@ -1817,22 +1824,24 @@ async function isWithinAvailabilityInTx(
       const sess = lockedSessions.get(item.programSessionId!)!;
       const sessionSchedule = parseSchedule(sess.schedule) ?? [];
       const freshProgram = freshSeriesPrograms.get(item.programId) ?? programRow;
-      const capacity =
-        freshProgram.seriesCapacityPerSlot != null
-          ? freshProgram.seriesCapacityPerSlot
-          : sess.capacity;
       for (const slot of slots) {
-        const existsInSchedule = sessionSchedule.some(
+        const matchedScheduleSlot = sessionSchedule.find(
           (s) =>
             normalizeDateString(s.date) === slot.date &&
             s.startTime === slot.startTime &&
             s.endTime === slot.endTime,
         );
-        if (!existsInSchedule) {
+        if (!matchedScheduleSlot) {
           throw new CheckoutConflictError(
             `${programRow.name} on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer on the schedule.`,
           );
         }
+        const capacity = resolveSlotCapacity({
+          slotCapacity: matchedScheduleSlot.capacity,
+          isSeries: true,
+          seriesCapacityPerSlot: freshProgram.seriesCapacityPerSlot,
+          sessionCapacity: sess.capacity,
+        });
         const slotStart = fromZonedTime(
           `${slot.date} ${slot.startTime}`,
           "America/New_York",
@@ -1859,6 +1868,7 @@ async function isWithinAvailabilityInTx(
 
     // Check every single slot BEFORE inserting any registration or enrollment
     for (const demand of demandBySlot.values()) {
+      if (isUnlimitedCapacity(demand.capacity)) continue;
       const [enrolledRow] = await tx
         .select({ count: count() })
         .from(seriesSlotEnrollment)
@@ -1985,7 +1995,7 @@ async function isWithinAvailabilityInTx(
       const enrolled =
         Number(adultEnrolledRow?.count ?? 0) +
         Number(juniorEnrolledRow?.count ?? 0);
-      if (enrolled + demand.needed > sess.capacity) {
+      if (!isUnlimitedCapacity(sess.capacity) && enrolled + demand.needed > sess.capacity) {
         const spotsLeft = Math.max(0, sess.capacity - enrolled);
         throw new CheckoutConflictError(
           spotsLeft === 0

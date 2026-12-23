@@ -15,6 +15,38 @@ export function normalizeDateString(dateStr: string): string {
 }
 
 /**
+ * Return the next calendar day ("YYYY-MM-DD") for a given "YYYY-MM-DD" date string.
+ */
+export function nextCalendarDate(dateStr: string): string {
+  const normalized = normalizeDateString(dateStr);
+  const [y, m, d] = normalized.split("-").map(Number);
+  if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(d)) return normalized;
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * Convert a calendar date ("YYYY-MM-DD") and wall-clock time ("HH:mm" or "HH:mm:ss",
+ * including "24:00" / "24:00:00" for end-of-day midnight) to a UTC Date in the target timezone.
+ *
+ * NOTE: date-fns-tz treats "YYYY-MM-DD 24:00:00" as 00:00:00 of the SAME day,
+ * so "24:00" MUST be normalized to next day "00:00:00".
+ */
+export function zonedSlotTimeToUtc(
+  dateStr: string,
+  timeStr: string,
+  timeZone: string = "America/New_York",
+): Date {
+  const normalizedDate = normalizeDateString(dateStr);
+  const trimmedTime = String(timeStr).trim();
+  if (trimmedTime === "24:00" || trimmedTime === "24:00:00") {
+    return fromZonedTime(`${nextCalendarDate(normalizedDate)} 00:00:00`, timeZone);
+  }
+  const timeWithSeconds =
+    trimmedTime.length === 5 ? `${trimmedTime}:00` : trimmedTime;
+  return fromZonedTime(`${normalizedDate} ${timeWithSeconds}`, timeZone);
+}
+
+/**
  * Parse an ISO date string (YYYY-MM-DD) into a Date that represents that
  * calendar day in America/New_York.
  *
@@ -104,6 +136,47 @@ export function hasSessionStarted(
   return now > startDt;
 }
 
+/** Sentinel capacity value meaning unlimited spots (∞). */
+export const UNLIMITED_CAPACITY = 0;
+
+/** Returns true when a capacity value represents unlimited spots (0). */
+export function isUnlimitedCapacity(cap: number | null | undefined): boolean {
+  return cap === UNLIMITED_CAPACITY;
+}
+
+/** Format a capacity number for display ("∞" when unlimited). */
+export function formatCapacityDisplay(cap: number | null | undefined): string {
+  return isUnlimitedCapacity(cap) ? "∞" : String(cap ?? 0);
+}
+
+/**
+ * Resolve the effective max capacity for a specific schedule slot (0 = unlimited).
+ * Precedence: per-slot override -> (for series: program.seriesCapacityPerSlot) -> session.capacity.
+ */
+export function resolveSlotCapacity(params: {
+  slotCapacity?: number | null;
+  isSeries?: boolean;
+  seriesCapacityPerSlot?: number | null;
+  sessionCapacity: number;
+}): number {
+  if (
+    typeof params.slotCapacity === "number" &&
+    Number.isInteger(params.slotCapacity) &&
+    params.slotCapacity >= 0
+  ) {
+    return params.slotCapacity;
+  }
+  if (
+    params.isSeries &&
+    typeof params.seriesCapacityPerSlot === "number" &&
+    Number.isInteger(params.seriesCapacityPerSlot) &&
+    params.seriesCapacityPerSlot >= 0
+  ) {
+    return params.seriesCapacityPerSlot;
+  }
+  return params.sessionCapacity;
+}
+
 /**
  * Individual session date and time
  */
@@ -114,6 +187,8 @@ export interface SessionDate {
   startTime: string;
   /** End time in 24h format "HH:MM" (e.g., "10:00") */
   endTime: string;
+  /** Optional per-date capacity override (0 = unlimited, >= 1 = finite) */
+  capacity?: number;
 }
 
 /**
@@ -130,8 +205,10 @@ export type ProgramSessionSchedule = SessionDate[];
 export function formatTime12h(time24: string): string {
   const [hoursStr, minutes] = time24.split(":");
   const hours = parseInt(hoursStr, 10);
-  const period = hours >= 12 ? "PM" : "AM";
-  const hours12 = hours % 12 || 12;
+  if (Number.isNaN(hours) || minutes === undefined) return time24;
+  const normalizedHours = ((hours % 24) + 24) % 24;
+  const period = normalizedHours >= 12 ? "PM" : "AM";
+  const hours12 = normalizedHours % 12 || 12;
   return `${hours12}:${minutes} ${period}`;
 }
 

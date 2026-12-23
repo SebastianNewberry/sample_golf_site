@@ -28,8 +28,8 @@ export interface BookableTimeSlot {
   endTime: string; // "HH:mm"
 }
 
-const CALENDAR_START_MIN = 6 * 60;
-const CALENDAR_END_MIN = 22 * 60;
+const CALENDAR_START_MIN = 0;
+const CALENDAR_END_MIN = 24 * 60;
 const SLOT_STEP_MIN = 30;
 
 function parseTimeToMinutes(time: string): number {
@@ -133,7 +133,7 @@ function getFreeClampedIntervalsByDay(
 
 /**
  * Returns bookable private-instruction windows aligned with PrivateInstructionCalendar's
- * 06:00–22:00 bounds, 30-minute grid, minimum duration, and cart-slot exclusions.
+ * 00:00–24:00 bounds, 30-minute grid, minimum duration, and cart-slot exclusions.
  */
 export function getBookablePrivateWindows(
   availableSlots: Array<{ date: Date | string; startTime: string; endTime: string }>,

@@ -53,8 +53,8 @@ export interface PrivateInstructionCalendarProps {
   onDismissPrunedNotice?: () => void;
 }
 
-const START_HOUR = 6;
-const END_HOUR = 22;
+const START_HOUR = 0;
+const END_HOUR = 24;
 
 // --- Helpers ---
 const getNowESTParts = () => {
@@ -90,8 +90,9 @@ const normalizeFromUTC = (date: Date | string) => {
 };
 
 const formatTime = (hour: number, minute: number) => {
-  const period = hour >= 12 ? "PM" : "AM";
-  const h12 = hour % 12 || 12;
+  const normalizedHour = ((hour % 24) + 24) % 24;
+  const period = normalizedHour >= 12 ? "PM" : "AM";
+  const h12 = normalizedHour % 12 || 12;
   return `${h12}:${minute.toString().padStart(2, "0")} ${period}`;
 };
 

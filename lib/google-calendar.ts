@@ -142,6 +142,35 @@ export async function createEvent(
     }
 }
 
+// Read only the description of an existing calendar event (used to preserve Instructor Comments before patching)
+export async function getEventDescription(
+    accessToken: string,
+    refreshToken: string | undefined,
+    calendarId: string,
+    eventId: string,
+    onTokens?: (tokens: Credentials) => void | Promise<void>
+): Promise<string | null> {
+    try {
+        const calendar = createCalendarClient(accessToken, refreshToken, onTokens);
+        const response = await calendar.events.get({
+            calendarId,
+            eventId,
+            fields: 'description',
+        });
+        return response.data.description ?? null;
+    } catch (error) {
+        const errCode =
+            typeof error === 'object' && error !== null
+                ? (error as { code?: number; status?: number }).code ??
+                  (error as { status?: number }).status
+                : undefined;
+        if (errCode !== 404 && errCode !== 410) {
+            console.warn(`Error reading Google Calendar event description (${eventId}):`, error);
+        }
+        return null;
+    }
+}
+
 // Update an existing calendar event
 export async function updateEvent(
     accessToken: string,

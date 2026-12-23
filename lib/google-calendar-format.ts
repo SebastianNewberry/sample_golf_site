@@ -117,22 +117,182 @@ function formatProgramTypeLabel(type: string, isSeries?: boolean): string {
   return isSeries ? `${base} (Series)` : base;
 }
 
+export const INSTRUCTOR_COMMENTS_HEADER = "Instructor Comments:";
+
+export interface GroupSessionSlotNumber {
+  sessionNumber: number;
+  totalSessions: number;
+}
+
+const INSTRUCTOR_COMMENTS_MARKER_RE =
+  /(?:^|[\r\n]|<br\s*\/?>|<\/(?:div|p)>|<(?:div|p)[^>]*>)[ \t]*(?:[-─_=*]{2,}[ \t]*(?:\r?\n|<br\s*\/?>)[ \t]*)?(?:<(?:b|strong|u|em|i|span)[^>]*>[ \t]*)*(?:[-─_=*]+[ \t]*)?Instructor[ \t]+Comments[ \t]*:?[ \t]*(?:[-─_=*]+[ \t]*)?(?:<\/(?:b|strong|u|em|i|span)>[ \t]*)*(?:<\/(?:div|p)>)?/i;
+
+/**
+ * Extract whatever the instructor wrote underneath "Instructor Comments:" in an
+ * existing Google Calendar description (handling both plain text and Google Calendar HTML).
+ *
+ * Returns:
+ * - `null` if no "Instructor Comments" header exists in the description yet
+ * - `""` if the header exists with nothing underneath it
+ * - trimmed comment text/markup otherwise
+ */
+export function extractInstructorComments(
+  description?: string | null,
+): string | null {
+  if (!description) return null;
+  const match = INSTRUCTOR_COMMENTS_MARKER_RE.exec(description);
+  if (!match || match.index === undefined) return null;
+
+  let after = description.slice(match.index + match[0].length);
+  // Drop dangling closing </html-blob> if Google wrapped the whole description
+  if (/<\/html-blob>\s*$/i.test(after) && !/<html-blob/i.test(after)) {
+    after = after.replace(/<\/html-blob>\s*$/i, "");
+  }
+  // Remove leading line breaks or <br> right after the heading
+  after = after.replace(/^(?:[ \t]*(?:\r?\n|<br\s*\/?>))+/, "");
+  // Trim trailing whitespace/newlines
+  after = after.replace(/[ \t\r\n]+$/, "");
+
+  // Treat empty HTML wrappers (e.g., "<div><br></div>", "<p>&nbsp;</p>") as empty
+  const plainTextCheck = after
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .trim();
+  if (!plainTextCheck) return "";
+
+  return after;
+}
+
+/**
+ * Remove any existing trailing "Instructor Comments:" section from a description
+ * so re-appending it is strictly idempotent.
+ */
+export function stripInstructorCommentsSection(description: string): string {
+  const match = INSTRUCTOR_COMMENTS_MARKER_RE.exec(description);
+  if (!match || match.index === undefined) return description.trimEnd();
+  return description.slice(0, match.index).trimEnd();
+}
+
+export function formatInstructorCommentsSection(
+  instructorComments?: string | null,
+): string {
+  const cleaned = instructorComments?.trim() ?? "";
+  return cleaned
+    ? `${INSTRUCTOR_COMMENTS_HEADER}\n${cleaned}`
+    : `${INSTRUCTOR_COMMENTS_HEADER}\n`;
+}
+
+/**
+ * Combine a freshly generated event description with any Instructor Comments
+ * preserved from the live Google Calendar event (or an optional DB fallback).
+ */
+export function withPreservedInstructorComments(
+  newDescription: string,
+  existingDescription?: string | null,
+  fallbackComments?: string | null,
+): string {
+  const base = stripInstructorCommentsSection(newDescription);
+  const liveComments = extractInstructorComments(existingDescription);
+  const resolved =
+    liveComments !== null ? liveComments : (fallbackComments ?? "");
+  return `${base}\n\n${formatInstructorCommentsSection(resolved)}`;
+}
+
+/**
+ * Chronologically number every class date in a group session (e.g., Mon & Tue
+ * for 5 weeks -> Session 1 of 10 .. Session 10 of 10).
+ * Keyed by `${YYYY-MM-DD}|${startTime}`.
+ */
+export function computeGroupSessionSlotNumbers(
+  schedule: Array<{ date: string; startTime: string; endTime?: string }>,
+): Map<string, GroupSessionSlotNumber> {
+  const normalized = schedule.map((slot) => ({
+    date: String(slot.date).includes("T")
+      ? String(slot.date).split("T")[0]
+      : String(slot.date),
+    startTime: slot.startTime,
+    endTime: slot.endTime ?? "",
+  }));
+
+  normalized.sort((a, b) => {
+    const dateCmp = a.date.localeCompare(b.date);
+    if (dateCmp !== 0) return dateCmp;
+    const startCmp = a.startTime.localeCompare(b.startTime);
+    if (startCmp !== 0) return startCmp;
+    return a.endTime.localeCompare(b.endTime);
+  });
+
+  const totalSessions = normalized.length;
+  const result = new Map<string, GroupSessionSlotNumber>();
+  normalized.forEach((slot, idx) => {
+    result.set(`${slot.date}|${slot.startTime}`, {
+      sessionNumber: idx + 1,
+      totalSessions,
+    });
+  });
+  return result;
+}
+
+function formatCapToken(capacity: number): string {
+  return capacity === 0 ? "∞" : String(capacity);
+}
+
+export function buildSessionEventSummary(params: {
+  programName: string;
+  sessionName: string;
+  isSeries?: boolean;
+  enrolledCount: number;
+  capacity: number;
+  sessionNumber?: number;
+  totalSessions?: number;
+}): string {
+  const sessionPart =
+    !params.isSeries &&
+    params.sessionNumber != null &&
+    params.totalSessions != null &&
+    params.totalSessions > 0
+      ? ` - Session ${params.sessionNumber} of ${params.totalSessions}`
+      : "";
+  return `${params.programName} - ${params.sessionName}${sessionPart} (${params.enrolledCount}/${formatCapToken(params.capacity)} Enrolled)`;
+}
+
 export function buildSessionEventDescription(params: {
   programType: string;
   isSeries?: boolean;
   enrolledCount: number;
   capacity: number;
   participants: CalendarParticipant[];
+  sessionNumber?: number;
+  totalSessions?: number;
   footnote?: string;
+  instructorComments?: string | null;
 }): string {
   const isJunior = params.programType.trim().toLowerCase().includes("junior");
+  const headerLines = [
+    `Type: ${formatProgramTypeLabel(params.programType, params.isSeries)}`,
+  ];
+  if (
+    !params.isSeries &&
+    params.sessionNumber != null &&
+    params.totalSessions != null &&
+    params.totalSessions > 0
+  ) {
+    headerLines.push(
+      `Session: ${params.sessionNumber} of ${params.totalSessions}`,
+    );
+  }
+  headerLines.push(
+    `Capacity: ${params.enrolledCount}/${formatCapToken(params.capacity)}`,
+  );
+
   const sections = [
-    `Type: ${formatProgramTypeLabel(params.programType, params.isSeries)}\nCapacity: ${params.enrolledCount}/${params.capacity}`,
+    headerLines.join("\n"),
     formatParticipantBlock(params.participants, { isJunior }),
   ];
   if (params.footnote) {
     sections.push(params.footnote);
   }
+  sections.push(formatInstructorCommentsSection(params.instructorComments));
   return sections.join("\n\n");
 }
 
@@ -142,6 +302,7 @@ export function buildPrivateBookingEventDescription(params: {
   participants: CalendarParticipant[];
   extraDetails?: string[];
   footnote?: string;
+  instructorComments?: string | null;
 }): string {
   const normalized = params.type.trim().toLowerCase();
   const isJunior = normalized.includes("junior");
@@ -178,6 +339,8 @@ export function buildPrivateBookingEventDescription(params: {
   if (params.footnote) {
     sections.push(params.footnote);
   }
+
+  sections.push(formatInstructorCommentsSection(params.instructorComments));
 
   return sections.join("\n\n");
 }

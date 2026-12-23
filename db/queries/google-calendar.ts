@@ -12,13 +12,20 @@ import {
 } from "@/db/schema";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { formatInTimeZone } from "date-fns-tz";
-import { getEvents, updateEvent } from "@/lib/google-calendar";
+import { getEventDescription, getEvents, updateEvent } from "@/lib/google-calendar";
 import {
   buildSessionEventDescription,
+  buildSessionEventSummary,
+  computeGroupSessionSlotNumbers,
+  withPreservedInstructorComments,
   type CalendarParticipant,
 } from "@/lib/google-calendar-format";
 import { sendScheduleConflictEmail } from "@/lib/email";
-import { normalizeDateString, parseSchedule } from "@/lib/session-schedule";
+import {
+  normalizeDateString,
+  parseSchedule,
+  resolveSlotCapacity,
+} from "@/lib/session-schedule";
 
 export async function getActiveGoogleCalendarIntegration(options?: {
   calendarId?: string | null;
@@ -207,6 +214,8 @@ async function applySessionEnrollmentSnapshot(
       startTime: string;
       endTime: string;
       googleEventId?: string;
+      instructorComments?: string;
+      capacity?: number;
     }> | null;
 
     if (!schedule || schedule.length === 0) return null;
@@ -289,13 +298,26 @@ async function applySessionEnrollmentSnapshot(
           return { name: "Participant" };
         });
 
-        const summary = `${programRow.name} - ${sessionRow.name} (${slotEnrollees.length}/${maxCap} Enrolled)`;
+        const slotEffectiveCap = resolveSlotCapacity({
+          slotCapacity: slot.capacity,
+          isSeries: true,
+          seriesCapacityPerSlot: maxCap,
+          sessionCapacity: sessionRow.capacity,
+        });
+        const summary = buildSessionEventSummary({
+          programName: programRow.name,
+          sessionName: sessionRow.name,
+          isSeries: true,
+          enrolledCount: slotEnrollees.length,
+          capacity: slotEffectiveCap,
+        });
         const description = buildSessionEventDescription({
           programType: programRow.type,
           isSeries: true,
           enrolledCount: slotEnrollees.length,
-          capacity: maxCap,
+          capacity: slotEffectiveCap,
           participants,
+          instructorComments: slot.instructorComments,
         });
 
         written.push(
@@ -303,12 +325,24 @@ async function applySessionEnrollmentSnapshot(
         );
         if (dryRun) continue;
         try {
+          const liveDesc = await getEventDescription(
+            currentAccessToken,
+            currentRefreshToken,
+            calendarId,
+            slot.googleEventId,
+            onTokens,
+          );
+          const finalDescription = withPreservedInstructorComments(
+            description,
+            liveDesc,
+            slot.instructorComments,
+          );
           await updateEvent(
             currentAccessToken,
             currentRefreshToken,
             calendarId,
             slot.googleEventId,
-            { summary, description },
+            { summary, description: finalDescription },
             onTokens,
           );
         } catch (patchErr) {
@@ -370,28 +404,60 @@ async function applySessionEnrollmentSnapshot(
         })),
       ];
 
-      const summary = `${programRow.name} - ${sessionRow.name} (${participants.length}/${sessionRow.capacity} Enrolled)`;
-      const description = buildSessionEventDescription({
-        programType: programRow.type,
-        isSeries: false,
-        enrolledCount: participants.length,
-        capacity: sessionRow.capacity,
-        participants,
-      });
+      const slotNumbers = computeGroupSessionSlotNumbers(schedule);
 
       for (const slot of schedule) {
         if (!slot.googleEventId) continue;
+        const slotDate = normalizeDateString(slot.date);
+        const numInfo = slotNumbers.get(`${slotDate}|${slot.startTime}`);
+        const slotEffectiveCap = resolveSlotCapacity({
+          slotCapacity: slot.capacity,
+          isSeries: false,
+          sessionCapacity: sessionRow.capacity,
+        });
+        const summary = buildSessionEventSummary({
+          programName: programRow.name,
+          sessionName: sessionRow.name,
+          isSeries: false,
+          enrolledCount: participants.length,
+          capacity: slotEffectiveCap,
+          sessionNumber: numInfo?.sessionNumber,
+          totalSessions: numInfo?.totalSessions,
+        });
+        const description = buildSessionEventDescription({
+          programType: programRow.type,
+          isSeries: false,
+          enrolledCount: participants.length,
+          capacity: slotEffectiveCap,
+          participants,
+          sessionNumber: numInfo?.sessionNumber,
+          totalSessions: numInfo?.totalSessions,
+          instructorComments: slot.instructorComments,
+        });
+
         written.push(
           JSON.stringify([slot.googleEventId, summary, description]),
         );
         if (dryRun) continue;
         try {
+          const liveDesc = await getEventDescription(
+            currentAccessToken,
+            currentRefreshToken,
+            calendarId,
+            slot.googleEventId,
+            onTokens,
+          );
+          const finalDescription = withPreservedInstructorComments(
+            description,
+            liveDesc,
+            slot.instructorComments,
+          );
           await updateEvent(
             currentAccessToken,
             currentRefreshToken,
             calendarId,
             slot.googleEventId,
-            { summary, description },
+            { summary, description: finalDescription },
             onTokens,
           );
         } catch (patchErr) {

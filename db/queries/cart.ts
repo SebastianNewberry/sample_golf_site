@@ -25,8 +25,11 @@ import {
   formatSlotDateDisplay,
   formatTime12h,
   hasSessionStarted,
+  isUnlimitedCapacity,
   normalizeDateString,
   parseSchedule,
+  resolveSlotCapacity,
+  zonedSlotTimeToUtc,
 } from "@/lib/session-schedule";
 
 /**
@@ -262,22 +265,18 @@ export async function getCartWithItems(sessionId: string) {
       try {
         const slots = extractSlots(item.metadata);
         const sessionSchedule = parseSchedule(item.session.schedule) ?? [];
-        const capacity =
-          item.program?.seriesCapacityPerSlot != null
-            ? item.program.seriesCapacityPerSlot
-            : item.session.capacity;
 
         let minAllowedForThisItem = Infinity;
         let slotError: string | undefined;
 
         for (const slot of slots) {
-          const existsInSchedule = sessionSchedule.some(
+          const matchedScheduleSlot = sessionSchedule.find(
             (s) =>
               normalizeDateString(s.date) === slot.date &&
               s.startTime === slot.startTime &&
               s.endTime === slot.endTime,
           );
-          if (!existsInSchedule) {
+          if (!matchedScheduleSlot) {
             slotError = `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is no longer scheduled.`;
             minAllowedForThisItem = 0;
             break;
@@ -293,6 +292,16 @@ export async function getCartWithItems(sessionId: string) {
             break;
           }
 
+          const slotCap = resolveSlotCapacity({
+            slotCapacity: matchedScheduleSlot.capacity,
+            isSeries: true,
+            seriesCapacityPerSlot: item.program?.seriesCapacityPerSlot,
+            sessionCapacity: item.session.capacity,
+          });
+          if (isUnlimitedCapacity(slotCap)) {
+            continue;
+          }
+
           const enrolledCount = await getSlotEnrollmentCount(
             item.programSessionId,
             slot.date,
@@ -302,7 +311,7 @@ export async function getCartWithItems(sessionId: string) {
           const totalInCartForSlot =
             cartQtyBySeriesSlot.get(slotKey) ?? item.quantity;
           const otherInCart = Math.max(0, totalInCartForSlot - item.quantity);
-          const remainingForSlot = Math.max(0, capacity - enrolledCount);
+          const remainingForSlot = Math.max(0, slotCap - enrolledCount);
           const maxForThisItem = Math.max(
             0,
             remainingForSlot - otherInCart,
@@ -312,7 +321,7 @@ export async function getCartWithItems(sessionId: string) {
             minAllowedForThisItem = maxForThisItem;
           }
 
-          if (enrolledCount >= capacity) {
+          if (enrolledCount >= slotCap) {
             slotError = `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is sold out.`;
             break;
           } else if (item.quantity > maxForThisItem) {
@@ -323,7 +332,7 @@ export async function getCartWithItems(sessionId: string) {
 
         const maxQuantity = Number.isFinite(minAllowedForThisItem)
           ? minAllowedForThisItem
-          : capacity;
+          : 999999;
 
         if (slotError || maxQuantity === 0 || item.quantity > maxQuantity) {
           (item as Record<string, unknown>).availability = {
@@ -375,12 +384,14 @@ export async function getCartWithItems(sessionId: string) {
         const thisItemIntervals: Array<{ startDate: Date; endDate: Date }> = [];
 
         for (const slot of slots) {
-          const startDate = fromZonedTime(
-            `${slot.date} ${slot.startTime}`,
+          const startDate = zonedSlotTimeToUtc(
+            slot.date,
+            slot.startTime,
             "America/New_York",
           );
-          const endDate = fromZonedTime(
-            `${slot.date} ${slot.endTime}`,
+          const endDate = zonedSlotTimeToUtc(
+            slot.date,
+            slot.endTime,
             "America/New_York",
           );
 
@@ -508,7 +519,9 @@ export async function getCartWithItems(sessionId: string) {
       }
 
       const enrolled = item.session.enrolledCount ?? 0;
-      const remaining = Math.max(0, item.session.capacity - enrolled);
+      const remaining = isUnlimitedCapacity(item.session.capacity)
+        ? 999999
+        : Math.max(0, item.session.capacity - enrolled);
       const totalInCart =
         cartQtyBySessionId.get(item.programSessionId!) ?? item.quantity;
       const otherInCart = Math.max(0, totalInCart - item.quantity);

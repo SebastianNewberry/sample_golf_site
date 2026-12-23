@@ -1,6 +1,6 @@
 import React from "react";
 import Link from "next/link";
-import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
+import { formatInTimeZone } from "date-fns-tz";
 import {
   ProgramCalendar,
   CalendarEvent,
@@ -8,9 +8,12 @@ import {
 import {
   formatTime12h,
   hasSessionStarted,
+  isUnlimitedCapacity,
   normalizeDateString,
   parseSchedule,
   parseLocalDate,
+  resolveSlotCapacity,
+  zonedSlotTimeToUtc,
 } from "@/lib/session-schedule";
 import {
   getCalendarEnrollmentCounts,
@@ -161,12 +164,14 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
         if (schedule && schedule.length > 0) {
           schedule.forEach((sessionDate, index) => {
             const normDate = normalizeDateString(sessionDate.date);
-            const slotStartDt = fromZonedTime(
-              `${normDate} ${sessionDate.startTime}`,
+            const slotStartDt = zonedSlotTimeToUtc(
+              normDate,
+              sessionDate.startTime,
               "America/New_York",
             );
-            const slotEndDt = fromZonedTime(
-              `${normDate} ${sessionDate.endTime}`,
+            const slotEndDt = zonedSlotTimeToUtc(
+              normDate,
+              sessionDate.endTime,
               "America/New_York",
             );
             if (
@@ -180,22 +185,26 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
 
             let capacityLabel = "";
             if (isSeries) {
-              const slotCap =
-                prog.seriesCapacityPerSlot != null
-                  ? prog.seriesCapacityPerSlot
-                  : session.capacity;
-              const enrolled =
-                seriesSlotMap.get(
-                  `${session.id}|${normDate}|${sessionDate.startTime}`,
-                ) ?? 0;
-              const remaining = Math.max(0, slotCap - enrolled);
-              capacityLabel =
-                remaining === 0
-                  ? "Full"
-                  : `${remaining}/${slotCap} ${remaining === 1 ? "spot" : "spots"} left`;
+              const slotCap = resolveSlotCapacity({
+                slotCapacity: sessionDate.capacity,
+                isSeries: true,
+                seriesCapacityPerSlot: prog.seriesCapacityPerSlot,
+                sessionCapacity: session.capacity,
+              });
+              if (!isUnlimitedCapacity(slotCap)) {
+                const enrolled =
+                  seriesSlotMap.get(
+                    `${session.id}|${normDate}|${sessionDate.startTime}`,
+                  ) ?? 0;
+                const remaining = Math.max(0, slotCap - enrolled);
+                capacityLabel =
+                  remaining === 0
+                    ? "Full"
+                    : `${remaining}/${slotCap} ${remaining === 1 ? "spot" : "spots"} left`;
+              }
             } else if (groupSessionStarted) {
               capacityLabel = "Started";
-            } else {
+            } else if (!isUnlimitedCapacity(session.capacity)) {
               const enrolled = enrolledMap.get(session.id) ?? 0;
               const remaining = Math.max(0, session.capacity - enrolled);
               capacityLabel =
@@ -212,7 +221,9 @@ async function generateCalendarEvents(): Promise<CalendarEvent[]> {
               color,
               startTime: formatTime12h(sessionDate.startTime),
               endTime: formatTime12h(sessionDate.endTime),
-              sessionName: `${session.name} (${capacityLabel})`,
+              sessionName: capacityLabel
+                ? `${session.name} (${capacityLabel})`
+                : session.name,
               programDescription: prog.description,
               url: baseUrl,
             });

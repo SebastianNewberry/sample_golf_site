@@ -39,7 +39,9 @@ import { fromZonedTime } from "date-fns-tz";
 import {
   formatSlotDateDisplay,
   formatTime12h,
+  isUnlimitedCapacity,
   normalizeDateString,
+  resolveSlotCapacity,
 } from "@/lib/session-schedule";
 import type { ProgramSession } from "@/lib/program-types";
 import type { PricingOption } from "@/lib/pricing-options";
@@ -312,10 +314,18 @@ export function DevelopmentalSeriesClient({
 
       return schedule
         .map(
-          (entry: { date: string; startTime: string; endTime: string }) => ({
+          (entry: {
+            date: string;
+            startTime: string;
+            endTime: string;
+            capacity?: number;
+          }) => ({
             date: normalizeDateString(entry.date),
             startTime: entry.startTime,
             endTime: entry.endTime,
+            ...(typeof entry.capacity === "number"
+              ? { capacity: entry.capacity }
+              : {}),
           }),
         )
         .filter((slot) => {
@@ -359,24 +369,31 @@ export function DevelopmentalSeriesClient({
     return counts;
   }, [items, program.id, activeSession]);
 
-  // Build slot capacity map (accounts for DB enrollments + items already in user's cart)
+  // Build slot capacity map (accounts for per-slot overrides, DB enrollments + items already in user's cart; 0 = unlimited)
   const slotCapacities = useMemo<Record<string, SlotCapacity>>(() => {
     if (!activeSession) return {};
 
     const enrollments = slotEnrollmentData[activeSession.id] || [];
-    const capacity =
-      program.seriesCapacityPerSlot != null
-        ? program.seriesCapacityPerSlot
-        : activeSession.capacity;
+    const defaultCapacity = resolveSlotCapacity({
+      isSeries: true,
+      seriesCapacityPerSlot: program.seriesCapacityPerSlot,
+      sessionCapacity: activeSession.capacity,
+    });
 
     const result: Record<string, SlotCapacity> = {};
 
     // Initialize all available slots with 0 enrolled
     for (const slot of availableSlots) {
       const key = `${slot.date}|${slot.startTime}`;
+      const slotCap = resolveSlotCapacity({
+        slotCapacity: (slot as SeriesSlot & { capacity?: number }).capacity,
+        isSeries: true,
+        seriesCapacityPerSlot: program.seriesCapacityPerSlot,
+        sessionCapacity: activeSession.capacity,
+      });
       result[key] = {
         enrolled: 0,
-        capacity,
+        capacity: slotCap,
         inCart: inCartCountBySlot[key] ?? 0,
       };
     }
@@ -389,7 +406,7 @@ export function DevelopmentalSeriesClient({
       } else {
         result[key] = {
           enrolled: enrollment.enrolledCount,
-          capacity,
+          capacity: defaultCapacity,
           inCart: inCartCountBySlot[key] ?? 0,
         };
       }
@@ -417,7 +434,9 @@ export function DevelopmentalSeriesClient({
       const cap = slotCapacities[key];
       const stillOpen =
         availableKeys.has(key) &&
-        (!cap || cap.enrolled + (cap.inCart ?? 0) < cap.capacity);
+        (!cap ||
+          isUnlimitedCapacity(cap.capacity) ||
+          cap.enrolled + (cap.inCart ?? 0) < cap.capacity);
       if (!stillOpen) {
         removedLabels.push(
           `${formatSlotDateDisplay(normDate)} at ${formatTime12h(slot.startTime)}`,
@@ -623,12 +642,18 @@ export function DevelopmentalSeriesClient({
     }
   };
 
-  // Count slots that still have remaining capacity (accounting for DB enrollments + cart items)
+  // Count slots that still have remaining capacity (accounting for DB enrollments + cart items; 0 = unlimited)
   const bookableSlotsCount = useMemo(() => {
     return availableSlots.filter((slot) => {
       const key = `${slot.date}|${slot.startTime}`;
       const cap = slotCapacities[key];
-      if (cap && cap.enrolled + (cap.inCart ?? 0) >= cap.capacity) return false;
+      if (
+        cap &&
+        !isUnlimitedCapacity(cap.capacity) &&
+        cap.enrolled + (cap.inCart ?? 0) >= cap.capacity
+      ) {
+        return false;
+      }
       return true;
     }).length;
   }, [availableSlots, slotCapacities]);
@@ -772,6 +797,7 @@ export function DevelopmentalSeriesClient({
                         const cap = slotCapacities[`${s.date}|${s.startTime}`];
                         return (
                           !cap ||
+                          isUnlimitedCapacity(cap.capacity) ||
                           cap.enrolled + (cap.inCart ?? 0) < cap.capacity
                         );
                       })

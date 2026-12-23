@@ -20,8 +20,11 @@ import {
   formatSlotDateDisplay,
   formatTime12h,
   hasSessionStarted,
+  isUnlimitedCapacity,
   normalizeDateString,
   parseSchedule,
+  resolveSlotCapacity,
+  zonedSlotTimeToUtc,
 } from "@/lib/session-schedule";
 import {
   reconcileCartPricing,
@@ -306,13 +309,13 @@ export async function validateCartAvailability(
         if (hasDuplicate) continue;
 
         for (const slot of slots) {
-          const existsInSchedule = sessionSchedule.some(
+          const matchedScheduleSlot = sessionSchedule.find(
             (s) =>
               normalizeDateString(s.date) === slot.date &&
               s.startTime === slot.startTime &&
               s.endTime === slot.endTime,
           );
-          if (!existsInSchedule) {
+          if (!matchedScheduleSlot) {
             addError(
               item.id,
               programName,
@@ -334,6 +337,14 @@ export async function validateCartAvailability(
             break;
           }
 
+          const slotCap = resolveSlotCapacity({
+            slotCapacity: matchedScheduleSlot.capacity,
+            isSeries: true,
+            seriesCapacityPerSlot: capacity,
+            sessionCapacity: session.capacity,
+          });
+          if (isUnlimitedCapacity(slotCap)) continue;
+
           const enrolledCount = await getSlotEnrollmentCount(
             item.programSessionId,
             slot.date,
@@ -342,15 +353,15 @@ export async function validateCartAvailability(
           const slotKey = `${item.programSessionId}|${slot.date}|${slot.startTime}`;
           const requestedCount = requestedBySeriesSlot.get(slotKey) ?? qty;
 
-          if (enrolledCount >= capacity) {
+          if (enrolledCount >= slotCap) {
             addError(
               item.id,
               programName,
               `The session on ${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)} is sold out.`,
             );
             break;
-          } else if (enrolledCount + requestedCount > capacity) {
-            const spotsLeft = Math.max(0, capacity - enrolledCount);
+          } else if (enrolledCount + requestedCount > slotCap) {
+            const spotsLeft = Math.max(0, slotCap - enrolledCount);
             addError(
               item.id,
               programName,
@@ -460,12 +471,14 @@ export async function validateCartAvailability(
             : "adult";
 
         for (const slot of slots) {
-          const startDate = fromZonedTime(
-            `${slot.date} ${slot.startTime}`,
+          const startDate = zonedSlotTimeToUtc(
+            slot.date,
+            slot.startTime,
             "America/New_York",
           );
-          const endDate = fromZonedTime(
-            `${slot.date} ${slot.endTime}`,
+          const endDate = zonedSlotTimeToUtc(
+            slot.date,
+            slot.endTime,
             "America/New_York",
           );
           const timeStr = `${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}`;

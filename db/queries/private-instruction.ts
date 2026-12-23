@@ -3,7 +3,8 @@ import "server-only";
 import { db } from "@/db";
 import { program, programSession } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
-import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
+import { formatInTimeZone } from "date-fns-tz";
+import { zonedSlotTimeToUtc } from "@/lib/session-schedule";
 import {
   extractBookedSessions,
   filterAvailableSlots,
@@ -157,8 +158,9 @@ export async function getPrivateInstructionSlots(
         endTime: slot.endTime,
       });
     } else {
-      const endInstant = fromZonedTime(
-        `${dateKey} ${slot.endTime}`,
+      const endInstant = zonedSlotTimeToUtc(
+        dateKey,
+        slot.endTime,
         "America/New_York",
       );
       if (endInstant > now) {

@@ -221,6 +221,7 @@ export function ProgramPurchaseSection({
     sessionId: string;
     available: boolean;
     remaining: number;
+    isUnlimited?: boolean;
     reason?: string;
   } | null>(null);
   const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
@@ -339,6 +340,7 @@ export function ProgramPurchaseSection({
             sessionId: selectedSession,
             available: result.available!,
             remaining: result.remaining!,
+            isUnlimited: Boolean(result.isUnlimited),
             reason: result.reason,
           };
           setAvailabilityError(null);
@@ -347,6 +349,7 @@ export function ProgramPurchaseSection({
             prev.sessionId === next.sessionId &&
             prev.available === next.available &&
             prev.remaining === next.remaining &&
+            prev.isUnlimited === next.isUnlimited &&
             prev.reason === next.reason
               ? prev
               : next,
@@ -406,9 +409,17 @@ export function ProgramPurchaseSection({
       .filter((i) => i.programSessionId === selectedSession)
       .reduce((sum, i) => sum + i.quantity, 0) || 0;
 
-  const maxQuantity = availability
-    ? Math.max(0, availability.remaining - currentInCart)
-    : 0;
+  const isUnlimitedSession = Boolean(
+    availability &&
+      ("isUnlimited" in availability && availability.isUnlimited
+        ? true
+        : availability.remaining >= 999999),
+  );
+  const maxQuantity = isUnlimitedSession
+    ? 20
+    : availability
+      ? Math.max(0, availability.remaining - currentInCart)
+      : 0;
 
   const isAvailabilityResolved = !isCartLoading && !isCheckingAvailability && availability !== null;
   // Unavailable for a reason other than capacity (already started / closed)
@@ -532,17 +543,22 @@ export function ProgramPurchaseSection({
           </div>
         </div>
         <div className="mt-1.5 min-h-[18px] flex items-center">
-          {isSessionSelected && isAvailabilityResolved && availability && (
-            <p className="text-xs font-medium text-gray-600 leading-tight">
-              {closedReason
-                ? closedReason.includes("started")
-                  ? "Session already started"
-                  : "Session unavailable"
-                : `${maxQuantity} ${maxQuantity === 1 ? "spot" : "spots"} left${
-                    currentInCart > 0 ? ` (${currentInCart} in cart)` : ""
-                  }`}
-            </p>
-          )}
+          {isSessionSelected &&
+            isAvailabilityResolved &&
+            availability &&
+            (closedReason || !isUnlimitedSession || currentInCart > 0) && (
+              <p className="text-xs font-medium text-gray-600 leading-tight">
+                {closedReason
+                  ? closedReason.includes("started")
+                    ? "Session already started"
+                    : "Session unavailable"
+                  : isUnlimitedSession
+                    ? `${currentInCart} in cart`
+                    : `${maxQuantity} ${maxQuantity === 1 ? "spot" : "spots"} left${
+                        currentInCart > 0 ? ` (${currentInCart} in cart)` : ""
+                      }`}
+              </p>
+            )}
         </div>
       </div>
 

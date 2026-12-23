@@ -8,10 +8,10 @@ import {
   instructorAvailability,
 } from "@/db/schema";
 import { eq, and, lt, gt, ne, inArray } from "drizzle-orm";
-import { fromZonedTime } from "date-fns-tz";
 import {
   normalizeDateString,
   parseSchedule,
+  zonedSlotTimeToUtc,
 } from "@/lib/session-schedule";
 
 // Get ALL bookings (including cancelled/expired)
@@ -99,12 +99,14 @@ export async function checkTimeSlotAvailability(
     if (slots && slots.length > 0) {
       for (const slot of slots) {
         const dateStr = normalizeDateString(slot.date);
-        const slotStart = fromZonedTime(
-          `${dateStr} ${slot.startTime}`,
+        const slotStart = zonedSlotTimeToUtc(
+          dateStr,
+          slot.startTime,
           "America/New_York",
         );
-        const slotEnd = fromZonedTime(
-          `${dateStr} ${slot.endTime}`,
+        const slotEnd = zonedSlotTimeToUtc(
+          dateStr,
+          slot.endTime,
           "America/New_York",
         );
         if (slotStart < endTime && slotEnd > startTime) {

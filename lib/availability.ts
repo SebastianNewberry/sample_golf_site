@@ -165,7 +165,7 @@ export function extractBookedSessions(
         spans.push({
           date: new Date(`${curDay}T12:00:00Z`),
           startTime: curDay === startDay ? startHHMM : "00:00",
-          endTime: curDay === endDay ? endHHMM : "23:59",
+          endTime: curDay === endDay ? endHHMM : "24:00",
         });
         // Plain UTC day steps: addDays() uses the runtime's local time and can
         // drift an hour across a DST change, ending the loop a day early.

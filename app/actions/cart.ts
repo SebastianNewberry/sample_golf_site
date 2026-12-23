@@ -29,8 +29,11 @@ import {
   formatSlotDateDisplay,
   formatTime12h,
   hasSessionStarted,
+  isUnlimitedCapacity,
   normalizeDateString,
   parseSchedule,
+  resolveSlotCapacity,
+  zonedSlotTimeToUtc,
 } from "@/lib/session-schedule";
 import { reconcileCartPricing } from "@/lib/cart-pricing";
 import {
@@ -302,12 +305,14 @@ export async function addToCart(data: {
             for (const es of eSlots) {
               if (!es.date || !es.startTime || !es.endTime) continue;
               const d = normalizeDateString(String(es.date));
-              const sDt = fromZonedTime(
-                `${d} ${es.startTime}`,
+              const sDt = zonedSlotTimeToUtc(
+                d,
+                es.startTime,
                 "America/New_York",
               );
-              const eDt = fromZonedTime(
-                `${d} ${es.endTime}`,
+              const eDt = zonedSlotTimeToUtc(
+                d,
+                es.endTime,
                 "America/New_York",
               );
               if (!Number.isNaN(sDt.getTime()) && !Number.isNaN(eDt.getTime())) {
@@ -337,12 +342,14 @@ export async function addToCart(data: {
               };
             }
 
-            const startDate = fromZonedTime(
-              `${slot.date} ${slot.startTime}`,
+            const startDate = zonedSlotTimeToUtc(
+              slot.date,
+              slot.startTime,
               "America/New_York",
             );
-            const endDate = fromZonedTime(
-              `${slot.date} ${slot.endTime}`,
+            const endDate = zonedSlotTimeToUtc(
+              slot.date,
+              slot.endTime,
               "America/New_York",
             );
             const timeLabel = `${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}`;
@@ -612,24 +619,28 @@ export async function addToCart(data: {
               for (const es of eSlots) {
                 if (!es.date || !es.startTime || !es.endTime) continue;
                 const d = normalizeDateString(String(es.date));
-                const sDt = fromZonedTime(
-                  `${d} ${es.startTime}`,
+                const sDt = zonedSlotTimeToUtc(
+                  d,
+                  es.startTime,
                   "America/New_York",
                 );
-                const eDt = fromZonedTime(
-                  `${d} ${es.endTime}`,
+                const eDt = zonedSlotTimeToUtc(
+                  d,
+                  es.endTime,
                   "America/New_York",
                 );
                 if (Number.isNaN(sDt.getTime()) || Number.isNaN(eDt.getTime())) {
                   continue;
                 }
                 for (const slot of slotsToValidate) {
-                  const reqS = fromZonedTime(
-                    `${slot.date} ${slot.startTime}`,
+                  const reqS = zonedSlotTimeToUtc(
+                    slot.date,
+                    slot.startTime,
                     "America/New_York",
                   );
-                  const reqE = fromZonedTime(
-                    `${slot.date} ${slot.endTime}`,
+                  const reqE = zonedSlotTimeToUtc(
+                    slot.date,
+                    slot.endTime,
                     "America/New_York",
                   );
                   if (sDt < reqE && eDt > reqS) {
@@ -646,11 +657,21 @@ export async function addToCart(data: {
 
           if (isSeries && data.programSessionId) {
             const session = await getProgramSessionById(data.programSessionId);
-            const capacity =
-              programData.seriesCapacityPerSlot != null
-                ? programData.seriesCapacityPerSlot
-                : (session?.capacity ?? 0);
+            const sessionSchedule = parseSchedule(session?.schedule) ?? [];
             for (const slot of slotsToValidate) {
+              const matchedSchedSlot = sessionSchedule.find(
+                (ss) =>
+                  normalizeDateString(ss.date) === slot.date &&
+                  ss.startTime === slot.startTime &&
+                  ss.endTime === slot.endTime,
+              );
+              const slotCap = resolveSlotCapacity({
+                slotCapacity: matchedSchedSlot?.capacity,
+                isSeries: true,
+                seriesCapacityPerSlot: programData.seriesCapacityPerSlot,
+                sessionCapacity: session?.capacity ?? 0,
+              });
+              if (isUnlimitedCapacity(slotCap)) continue;
               const enrolledCount = await getSlotEnrollmentCount(
                 data.programSessionId,
                 slot.date,
@@ -677,17 +698,17 @@ export async function addToCart(data: {
                   );
                   return matches ? sum + i.quantity : sum;
                 }, 0);
-              if (enrolledCount + inCartForSlot + totalPlayers > capacity) {
+              if (enrolledCount + inCartForSlot + totalPlayers > slotCap) {
                 const remainingForSlot = Math.max(
                   0,
-                  capacity - enrolledCount - inCartForSlot,
+                  slotCap - enrolledCount - inCartForSlot,
                 );
                 const timeLabel = `${formatSlotDateDisplay(slot.date)} at ${formatTime12h(slot.startTime)}`;
                 return {
                   success: false as const,
                   error:
-                    enrolledCount >= capacity
-                      ? `The session on ${timeLabel} is full (${capacity}/${capacity} spots taken).`
+                    enrolledCount >= slotCap
+                      ? `The session on ${timeLabel} is full (${slotCap}/${slotCap} spots taken).`
                       : `Only ${remainingForSlot} ${remainingForSlot === 1 ? "spot is" : "spots are"} available on ${timeLabel}${inCartForSlot > 0 ? ` (${inCartForSlot} already in your cart)` : ""}.`,
                 };
               }
@@ -1108,8 +1129,8 @@ export async function updateCartItem(itemId: string, quantity: number) {
       for (const s of ocSlots) {
         if (!s.date || !s.startTime || !s.endTime) continue;
         const normD = normalizeDateString(s.date);
-        const startDt = fromZonedTime(`${normD} ${s.startTime}`, "America/New_York");
-        const endDt = fromZonedTime(`${normD} ${s.endTime}`, "America/New_York");
+        const startDt = zonedSlotTimeToUtc(normD, s.startTime, "America/New_York");
+        const endDt = zonedSlotTimeToUtc(normD, s.endTime, "America/New_York");
         if (startDt <= nowOc) {
           return {
             success: false,
@@ -1200,12 +1221,12 @@ export async function updateCartItem(itemId: string, quantity: number) {
       const nowSeries = new Date();
       for (const slot of slots) {
         const normalizedDate = normalizeDateString(slot.date);
-        const existsInSchedule = sessionSchedule.some(
+        const matchedSchedSlot = sessionSchedule.find(
           (ss) =>
             normalizeDateString(ss.date) === normalizedDate &&
             ss.startTime === slot.startTime,
         );
-        if (!existsInSchedule) {
+        if (!matchedSchedSlot) {
           return {
             success: false,
             error: `The slot on ${formatSlotDateDisplay(normalizedDate)} at ${formatTime12h(slot.startTime)} is no longer on the schedule.`,
@@ -1221,6 +1242,13 @@ export async function updateCartItem(itemId: string, quantity: number) {
             error: `The slot on ${formatSlotDateDisplay(normalizedDate)} at ${formatTime12h(slot.startTime)} has already started or passed.`,
           };
         }
+        const slotCap = resolveSlotCapacity({
+          slotCapacity: matchedSchedSlot.capacity,
+          isSeries: true,
+          seriesCapacityPerSlot: capacity,
+          sessionCapacity: session.capacity,
+        });
+        if (isUnlimitedCapacity(slotCap)) continue;
         const enrolledCount = await getSlotEnrollmentCount(
           item.programSessionId,
           normalizedDate,
@@ -1251,10 +1279,10 @@ export async function updateCartItem(itemId: string, quantity: number) {
             return matches ? sum + i.quantity : sum;
           }, 0);
 
-        if (enrolledCount + otherInCartForSlot + quantity > capacity) {
+        if (enrolledCount + otherInCartForSlot + quantity > slotCap) {
           const availableForItem = Math.max(
             0,
-            capacity - enrolledCount - otherInCartForSlot,
+            slotCap - enrolledCount - otherInCartForSlot,
           );
           return {
             success: false,
@@ -1325,8 +1353,21 @@ export async function updateCartItem(itemId: string, quantity: number) {
             ? [{ date: String(meta.date), startTime: String(meta.startTime) }]
             : [];
 
+        const lockedSchedule = parseSchedule(session.schedule) ?? [];
         for (const slot of slots) {
           const normalizedDate = normalizeDateString(slot.date);
+          const matchedSchedSlot = lockedSchedule.find(
+            (ss) =>
+              normalizeDateString(ss.date) === normalizedDate &&
+              ss.startTime === slot.startTime,
+          );
+          const slotCap = resolveSlotCapacity({
+            slotCapacity: matchedSchedSlot?.capacity,
+            isSeries: true,
+            seriesCapacityPerSlot: capacity,
+            sessionCapacity: session.capacity,
+          });
+          if (isUnlimitedCapacity(slotCap)) continue;
           const enrolledCount = await getSlotEnrollmentCount(
             item.programSessionId,
             normalizedDate,
@@ -1358,10 +1399,10 @@ export async function updateCartItem(itemId: string, quantity: number) {
               return matches ? sum + i.quantity : sum;
             }, 0);
 
-          if (enrolledCount + otherInCartForSlot + quantity > capacity) {
+          if (enrolledCount + otherInCartForSlot + quantity > slotCap) {
             const availableForItem = Math.max(
               0,
-              capacity - enrolledCount - otherInCartForSlot,
+              slotCap - enrolledCount - otherInCartForSlot,
             );
             return {
               success: false as const,
@@ -1463,6 +1504,7 @@ export async function checkSessionAvailability(sessionId: string) {
       success: true,
       available: result.available,
       remaining: result.remaining,
+      isUnlimited: "isUnlimited" in result ? Boolean(result.isUnlimited) : false,
       reason,
     };
   } catch (error) {

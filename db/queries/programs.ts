@@ -13,7 +13,11 @@ import {
 import { eq, or, ilike, and, gt, count, not, sql, inArray, asc } from "drizzle-orm";
 import type { ProgramCatalogRecord } from "@/lib/program-catalog-data";
 import { parsePricingOptions } from "@/lib/pricing-options";
-import { hasSessionStarted, normalizeDateString } from "@/lib/session-schedule";
+import {
+  hasSessionStarted,
+  isUnlimitedCapacity,
+  normalizeDateString,
+} from "@/lib/session-schedule";
 import { isSessionOnOrAfterCutoff } from "@/lib/calendar-cutoff";
 import { getCalendarResetCutoffDateKey } from "@/db/queries/site-settings";
 
@@ -117,7 +121,11 @@ export function sanitizePublicSchedule(schedule: unknown): unknown {
   if (!Array.isArray(parsed)) return parsed;
   return parsed.map((entry) => {
     if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-      const { googleEventId: _googleEventId, ...rest } = entry as Record<
+      const {
+        googleEventId: _googleEventId,
+        instructorComments: _instructorComments,
+        ...rest
+      } = entry as Record<
         string,
         unknown
       >;
@@ -221,12 +229,13 @@ export async function getProgramSessionsWithEnrollment(
       ]);
       const enrollmentCount =
         Number(adultResult?.count ?? 0) + Number(juniorResult?.count ?? 0);
+      const unlimited = isUnlimitedCapacity(session.capacity);
 
       return {
         ...session,
         enrollmentCount,
-        spotsRemaining: session.capacity - enrollmentCount,
-        isBooked: enrollmentCount >= session.capacity,
+        spotsRemaining: unlimited ? 999999 : session.capacity - enrollmentCount,
+        isBooked: unlimited ? false : enrollmentCount >= session.capacity,
       };
     }),
   );
@@ -325,11 +334,12 @@ export async function getProgramPageData(
   const sessions: ProgramCatalogRecord["sessions"] = rawSessions.map(
     (session) => {
       const enrollmentCount = enrollmentBySession.get(session.id) ?? 0;
+      const unlimited = isUnlimitedCapacity(session.capacity);
       return {
         ...session,
         enrollmentCount,
-        spotsRemaining: session.capacity - enrollmentCount,
-        isBooked: enrollmentCount >= session.capacity,
+        spotsRemaining: unlimited ? 999999 : session.capacity - enrollmentCount,
+        isBooked: unlimited ? false : enrollmentCount >= session.capacity,
       };
     },
   );
@@ -459,11 +469,12 @@ export async function getProgramPageCatalog(): Promise<ProgramCatalogRecord[]> {
       (adultEnrollmentBySession.get(session.id) ?? 0) +
       (juniorEnrollmentBySession.get(session.id) ?? 0);
     const programSessions = sessionsByProgram.get(session.programId) ?? [];
+    const unlimited = isUnlimitedCapacity(session.capacity);
     programSessions.push({
       ...toPublicSession(session),
       enrollmentCount,
-      spotsRemaining: session.capacity - enrollmentCount,
-      isBooked: enrollmentCount >= session.capacity,
+      spotsRemaining: unlimited ? 999999 : session.capacity - enrollmentCount,
+      isBooked: unlimited ? false : enrollmentCount >= session.capacity,
     });
     sessionsByProgram.set(session.programId, programSessions);
   }
@@ -635,11 +646,24 @@ export async function checkProgramSessionCapacity(
   const currentCount =
     Number(adultResult?.count ?? 0) + Number(juniorResult?.count ?? 0);
 
+  if (isUnlimitedCapacity(session.capacity)) {
+    return {
+      available: true,
+      remaining: 999999,
+      isUnlimited: true,
+      breakdown: {
+        confirmed: currentCount,
+        pending: 0,
+      },
+    };
+  }
+
   const remaining = Math.max(0, session.capacity - currentCount);
 
   return {
     available: remaining > 0,
     remaining,
+    isUnlimited: false,
     breakdown: {
       confirmed: currentCount,
       pending: 0,

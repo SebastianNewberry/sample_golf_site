@@ -5,6 +5,7 @@ import Link from "next/link";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import {
   formatTime12h,
+  isUnlimitedCapacity,
   normalizeDateString,
   parseLocalDate,
 } from "@/lib/session-schedule";
@@ -140,7 +141,7 @@ export function SeriesCalendar({
       return;
     }
 
-    // Check capacity (DB enrollments + spots already in cart)
+    // Check capacity (DB enrollments + spots already in cart; 0 = unlimited)
     const key = `${slot.date}|${slot.startTime}`;
     const cap = slotCapacities[key];
     const inCartCount =
@@ -148,7 +149,13 @@ export function SeriesCalendar({
       inCartSlots.filter(
         (s) => normalizeDateString(s.date) === slot.date && s.startTime === slot.startTime,
       ).length;
-    if (cap && cap.enrolled + inCartCount >= cap.capacity) return;
+    if (
+      cap &&
+      !isUnlimitedCapacity(cap.capacity) &&
+      cap.enrolled + inCartCount >= cap.capacity
+    ) {
+      return;
+    }
 
     // Check if max reached
     if (selectedSlots.length >= maxSlots) return;
@@ -179,6 +186,11 @@ export function SeriesCalendar({
       : !isComplete
         ? `Select ${remainingNeeded} more session${remainingNeeded === 1 ? "" : "s"} to continue`
         : null;
+
+  const hasAnyFiniteSlot = sortedSlots.some((slot) => {
+    const cap = slotCapacities[`${slot.date}|${slot.startTime}`];
+    return cap ? !isUnlimitedCapacity(cap.capacity) : false;
+  });
 
   return (
     <Dialog
@@ -219,10 +231,12 @@ export function SeriesCalendar({
               <div className="w-3 h-3 bg-white border border-gray-300 rounded-sm" />
               <span>Available</span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <div className="w-3 h-3 bg-red-100 border border-red-200 rounded-sm" />
-              <span>Full</span>
-            </div>
+            {hasAnyFiniteSlot && (
+              <div className="flex items-center gap-1.5">
+                <div className="w-3 h-3 bg-red-100 border border-red-200 rounded-sm" />
+                <span>Full</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -265,6 +279,9 @@ export function SeriesCalendar({
                 {sortedSlots.map((slot) => {
                   const key = `${slot.date}|${slot.startTime}`;
                   const cap = slotCapacities[key];
+                  const isUnlimitedSlot = cap
+                    ? isUnlimitedCapacity(cap.capacity)
+                    : false;
                   const inCartCount =
                     cap?.inCart ??
                     inCartSlots.filter(
@@ -273,10 +290,12 @@ export function SeriesCalendar({
                         s.startTime === slot.startTime,
                     ).length;
                   const usedSpots = (cap?.enrolled ?? 0) + inCartCount;
-                  const isFull = cap ? usedSpots >= cap.capacity : false;
-                  const spotsLeft = cap
-                    ? Math.max(0, cap.capacity - usedSpots)
-                    : undefined;
+                  const isFull =
+                    cap && !isUnlimitedSlot ? usedSpots >= cap.capacity : false;
+                  const spotsLeft =
+                    cap && !isUnlimitedSlot
+                      ? Math.max(0, cap.capacity - usedSpots)
+                      : undefined;
 
                   const isSelected = selectedSlots.some(
                     (s) =>
@@ -295,7 +314,12 @@ export function SeriesCalendar({
                   // Noon UTC + UTC formatting shows the same day in every timezone
                   const displayDate = parseLocalDate(normalizeDateString(slot.date));
 
-                  return (
+                  const hasAnyFiniteSlot = sortedSlots.some((slot) => {
+    const cap = slotCapacities[`${slot.date}|${slot.startTime}`];
+    return cap ? !isUnlimitedCapacity(cap.capacity) : false;
+  });
+
+  return (
                     <button
                       type="button"
                       key={key}
@@ -349,7 +373,7 @@ export function SeriesCalendar({
                             </p>
                           </div>
 
-                          {(isInCart || cap) && (
+                          {(isInCart || (cap && !isUnlimitedSlot)) && (
                             <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap sm:justify-end shrink-0">
                               {isInCart && (
                                 <span className="inline-flex items-center gap-1 text-xs bg-gray-100 text-gray-700 border border-gray-200 font-semibold px-2.5 py-0.5 rounded-full">
@@ -358,8 +382,8 @@ export function SeriesCalendar({
                                 </span>
                               )}
 
-                              {/* Capacity badge */}
-                              {cap && (
+                              {/* Capacity badge (hidden when unlimited) */}
+                              {cap && !isUnlimitedSlot && (
                                 <div
                                   className={cn(
                                     "flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full",
@@ -442,7 +466,12 @@ export function SeriesCalendar({
                 {selectedSlots.length > 0 ? (
                   selectedSlots.map((slot, idx) => {
                     const displayDate = parseLocalDate(normalizeDateString(slot.date));
-                    return (
+                    const hasAnyFiniteSlot = sortedSlots.some((slot) => {
+    const cap = slotCapacities[`${slot.date}|${slot.startTime}`];
+    return cap ? !isUnlimitedCapacity(cap.capacity) : false;
+  });
+
+  return (
                       <div
                         key={idx}
                         className="p-3.5 rounded-xl border border-[hsl(var(--golf-green))]/30 bg-white shadow-xs hover:border-[hsl(var(--golf-green))]/60 transition-colors flex items-center justify-between gap-3"
@@ -533,7 +562,12 @@ export function SeriesCalendar({
                           const displayDate = parseLocalDate(
                             normalizeDateString(slot.date),
                           );
-                          return (
+                          const hasAnyFiniteSlot = sortedSlots.some((slot) => {
+    const cap = slotCapacities[`${slot.date}|${slot.startTime}`];
+    return cap ? !isUnlimitedCapacity(cap.capacity) : false;
+  });
+
+  return (
                             <div
                               key={idx}
                               className="p-2.5 rounded-lg border border-[hsl(var(--golf-green))]/30 bg-white flex items-center justify-between gap-2"
